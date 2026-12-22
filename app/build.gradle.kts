@@ -8,6 +8,17 @@ val runNumber: Int = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toIntOrNull() ?
 val versionCodeBase: Int = (System.getenv("VERSION_CODE_BASE") ?: "1200").toIntOrNull() ?: 1200
 val versionPatchBase: Int = (System.getenv("VERSION_PATCH_BASE") ?: "18").toIntOrNull() ?: 18
 
+val keystorePath: String = System.getenv("KEYSTORE_PATH") ?: "release.keystore"
+val keystoreFile = file(keystorePath)
+val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val keyAliasValue: String? = System.getenv("KEY_ALIAS")
+val keyPasswordValue: String? = System.getenv("KEY_PASSWORD")
+val hasKeystore: Boolean =
+    keystoreFile.exists() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasValue.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+
 android {
     namespace = "com.azalea.app"
     compileSdk = 35
@@ -22,14 +33,17 @@ android {
     }
 
     signingConfigs {
-        create("blockchat") {
-            storeFile = file("blockchat.keystore")
-            storePassword = "blockchat"
-            keyAlias = "blockchat"
-            keyPassword = "blockchat"
-            storeType = "pkcs12"
+        if (hasKeystore) {
+            create("releaseSign") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+                storeType = "pkcs12"
+            }
         }
     }
+
     buildTypes {
         debug {
             isMinifyEnabled = true
@@ -38,7 +52,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("blockchat")
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("releaseSign")
+            }
         }
         release {
             isMinifyEnabled = true
@@ -47,7 +63,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("blockchat")
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("releaseSign")
+            }
         }
     }
 

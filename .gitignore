@@ -14,3 +14,7 @@ rust/target/
 .idea/
 *.iml
 .DS_Store
+
+# Signing keys
+*.keystore
+*.jks
