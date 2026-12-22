@@ -1,0 +1,16 @@
+# Build outputs
+build/
+app/build/
+.gradle/
+local.properties
+*.apk
+*.aab
+core-pack/
+app/src/main/jniLibs/
+rust/target/
+*.zip
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store

@@ -1,0 +1,26 @@
+[package]
+name = "azalea-core"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "azalea-core"
+path = "src/main.rs"
+
+[dependencies]
+azalea = { git = "https://github.com/azalea-rs/azalea", rev = "5454215a0cb5ebf5b77bb6a25e0953a0e02a5fc7" }
+azalea-inventory = { git = "https://github.com/azalea-rs/azalea", rev = "5454215a0cb5ebf5b77bb6a25e0953a0e02a5fc7" }
+anyhow = "1"
+regex = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time", "sync"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+debug = false
+strip = true
+codegen-units = 1
+lto = "thin"
+
+[patch."https://github.com/azalea-rs/azalea"]
+azalea-chat = { path = "patches/azalea-chat" }

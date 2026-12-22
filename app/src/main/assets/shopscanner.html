@@ -1,0 +1,956 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Shop Scanner</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;padding:10px;background:#0f141a;color:#e6edf5;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;line-height:1.4}
+.hidden{display:none!important}
+.box{background:#151c24;border:1px solid #263242;border-radius:10px;padding:10px;margin-bottom:9px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wrap{flex-wrap:wrap}
+.small{font-size:11px;color:#94a3b8}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.hdr-title{font-size:14px;font-weight:700;color:#e6edf5}
+.srv-badge{display:inline-block;background:#1e2733;border:1px solid #2b3748;border-radius:6px;padding:2px 7px;font-size:11px;color:#6ee7b7;font-family:ui-monospace,monospace;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}
+button{appearance:none;background:#1f4d3f;color:#ecfdf5;border:1px solid #2b6b56;border-radius:8px;padding:9px 10px;font-size:12px;font-weight:600;cursor:pointer;text-align:center}
+button:disabled{opacity:.55;cursor:default}
+button.alt{background:#1e2733;border-color:#2b3748;color:#cbd5e1}
+button.danger{background:#6b2329;border-color:#99333b;color:#fee2e2}
+button.sm{padding:6px 9px;font-size:11px;border-radius:7px}
+.prog-box{margin-top:8px;background:#0b0f14;border:1px solid #263242;border-radius:8px;padding:8px}
+.prog-bar{height:7px;background:#1a222d;border-radius:4px;overflow:hidden;margin-top:6px}
+.prog-fill{height:100%;background:#34d399;width:0;transition:width .2s ease}
+.err{color:#fca5a5;font-size:11px;margin-top:6px}
+.ok{color:#6ee7b7;font-size:11px;margin-top:6px}
+
+input[type=text],input[type=number],input[type=search],select{
+  width:100%;background:#0b0f14;color:#e6edf5;border:1px solid #263242;border-radius:8px;
+  padding:8px 10px;font-size:12px;outline:none
+}
+input:focus,select:focus{border-color:#34d399}
+.search-row{display:flex;gap:6px;align-items:center}
+.search-row input{flex:1}
+.search-row select{width:auto;min-width:128px;flex:none}
+.filter-strip{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.fchip{background:#1e2733;border:1px solid #2b3748;border-radius:7px;padding:3px 8px;font-size:11px;color:#cbd5e1;cursor:pointer}
+.fchip.on{background:#13382c;border-color:#10b981;color:#6ee7b7;font-weight:600}
+.cat-strip{display:flex;gap:6px;overflow-x:auto;padding:7px 0 2px;scrollbar-width:none}
+.cat-strip::-webkit-scrollbar{display:none}
+.cat-chip{flex:none;background:#1e2733;border:1px solid #2b3748;border-radius:7px;padding:4px 9px;font-size:11px;color:#cbd5e1;cursor:pointer;white-space:nowrap}
+.cat-chip.on{background:#13382c;border-color:#10b981;color:#6ee7b7;font-weight:600}
+
+.cfg-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.cfg-grid .full{grid-column:1 / -1}
+.fld label{display:block;font-size:11px;color:#94a3b8;margin-bottom:3px}
+.chk{display:flex;align-items:center;gap:7px;font-size:12px;color:#cbd5e1;margin-top:4px;cursor:pointer}
+.chk input{width:16px;height:16px;accent-color:#34d399}
+
+.picker-box{margin-top:9px;background:#0b0f14;border:1px solid #263242;border-radius:8px;padding:8px}
+.mode-pills{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
+.mode-pill{background:#1e2733;border:1px solid #2b3748;border-radius:6px;padding:4px 8px;font-size:11px;color:#cbd5e1;cursor:pointer}
+.mode-pill.on{background:#13382c;border-color:#10b981;color:#6ee7b7;font-weight:600}
+.menu-grid{display:grid;grid-template-columns:repeat(9,1fr);gap:3px;margin-top:7px;background:#8b8b8b;padding:4px;border-radius:5px;border:2px solid #373737}
+.mslot{position:relative;aspect-ratio:1/1;background:#8b8b8b;border:1px solid;border-color:#373737 #fff #fff #373737;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden}
+.mslot.filler{opacity:.65}
+.mslot .num{position:absolute;left:1px;top:0;font-size:9px;font-weight:700;color:#fff;text-shadow:1px 1px 0 #111;z-index:3;line-height:1.1}
+.mslot .tag{position:absolute;right:1px;bottom:0;font-size:9px;font-weight:700;padding:0 2px;border-radius:2px;z-index:4;line-height:1.1}
+.tag-b{background:#2563eb;color:#fff}
+.tag-n{background:#059669;color:#fff}
+.tag-p{background:#7c3aed;color:#fff}
+.tag-x{background:#dc2626;color:#fff}
+.tag-k{background:#d97706;color:#fff}
+
+.list{display:flex;flex-direction:column;gap:7px}
+.card{background:#151c24;border:1px solid #263242;border-radius:9px;padding:9px}
+.card-top{display:flex;align-items:flex-start;gap:9px}
+.ico-box{position:relative;width:36px;height:36px;flex:none;background:#1e2733;border:1px solid #2b3748;border-radius:7px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.ico-box img{width:28px;height:28px;image-rendering:pixelated;object-fit:contain;z-index:2}
+.ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff}
+.cinfo{flex:1;min-width:0}
+.cname{font-size:13px;font-weight:600;color:#e6edf5;overflow-wrap:anywhere}
+.price-row{display:flex;flex-wrap:wrap;gap:5px;margin-top:3px}
+.pbadge{display:inline-block;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.pbadge.buy{background:#13382c;border:1px solid #1f5c47;color:#6ee7b7}
+.pbadge.sell{background:#332411;border:1px solid #6b491c;color:#fbbf24}
+.cprice{font-size:11.5px;color:#34d399;font-weight:600;margin-top:2px;overflow-wrap:anywhere}
+.cloc{font-size:11px;color:#94a3b8;margin-top:3px;overflow-wrap:anywhere}
+.clore{margin-top:7px;padding-top:7px;border-top:1px solid #222d3b;font-size:11px;color:#cbd5e1;overflow-wrap:anywhere}
+.clore div{margin:2px 0}
+.empty{text-align:center;color:#94a3b8;padding:24px 12px;background:#151c24;border:1px dashed #263242;border-radius:10px}
+summary{cursor:pointer;user-select:none}
+</style>
+</head>
+<body>
+
+<div class="box">
+  <div class="row">
+    <div style="min-width:0">
+      <div class="hdr-title">Shop Scanner</div>
+      <div class="small" id="metaLine" style="margin-top:2px">Menunggu data server...</div>
+    </div>
+    <span class="srv-badge" id="srvBadge">-</span>
+  </div>
+
+  <div class="actions">
+    <button type="button" id="btnScanFull">Scan Shop</button>
+    <button type="button" id="btnScanCur" class="alt">Scan Menu Ini</button>
+  </div>
+
+  <div class="prog-box hidden" id="progBox">
+    <div class="row">
+      <span id="progText" class="small" style="color:#e6edf5">Memindai...</span>
+      <span id="progCount" class="small mono"></span>
+    </div>
+    <div class="prog-bar hidden" id="progBarWrap"><div class="prog-fill" id="progFill"></div></div>
+    <div class="err hidden" id="progErr"></div>
+  </div>
+</div>
+
+<div class="box">
+  <details id="detCfg">
+    <summary class="row">
+      <span style="font-weight:600">Setelan Shop Server Ini</span>
+      <span class="small" id="cfgSummary">Back: 49 · Right: 53</span>
+    </summary>
+
+    <div class="cfg-grid">
+      <div class="fld full">
+        <label for="inCmd">Perintah buka shop (kosongkan jika buka manual/NPC)</label>
+        <input type="text" id="inCmd" placeholder="/shop">
+      </div>
+      <div class="fld">
+        <label for="inBack">Slot Back (-1 = buka ulang)</label>
+        <input type="number" id="inBack" min="-1" max="53" placeholder="49">
+      </div>
+      <div class="fld">
+        <label for="inNext">Slot Right / Next (-1 = tdk ada)</label>
+        <input type="number" id="inNext" min="-1" max="53" placeholder="53">
+      </div>
+      <div class="fld">
+        <label for="inPrev">Slot Left / Prev (-1 = tdk ada)</label>
+        <input type="number" id="inPrev" min="-1" max="53" placeholder="45">
+      </div>
+      <div class="fld">
+        <label for="inMaxPages">Maks Halaman / Kategori</label>
+        <input type="number" id="inMaxPages" min="1" max="80" placeholder="30">
+      </div>
+      <div class="fld">
+        <label for="inDelay">Jeda Klik (ms, min 250)</label>
+        <input type="number" id="inDelay" min="250" max="5000" placeholder="700">
+      </div>
+      <div class="fld">
+        <label for="inOpenDelay">Tunggu /shop (ms)</label>
+        <input type="number" id="inOpenDelay" min="400" max="8000" placeholder="1200">
+      </div>
+      <div class="fld full">
+        <label for="inCats">Slot Kategori (kosong = deteksi otomatis, pisah koma)</label>
+        <input type="text" id="inCats" placeholder="mis. 10,11,12,13,14 (kosongkan jika otomatis)">
+      </div>
+      <div class="fld full">
+        <label for="inExcl">Slot Abaikan / Exclude (mis. Balance, Search, Close)</label>
+        <input type="text" id="inExcl" placeholder="mis. 4,40,48">
+      </div>
+      <div class="full">
+        <label class="chk">
+          <input type="checkbox" id="inSkipGlass" checked>
+          <span>Abaikan kaca dekorasi (*_stained_glass_pane)</span>
+        </label>
+      </div>
+      <div class="full">
+        <label class="chk">
+          <input type="checkbox" id="inAdaptiveNav" checked>
+          <span>Sesuaikan tombol Left/Back/Right di baris bawah otomatis jika ukuran chest sub-menu berubah</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="row wrap" style="margin-top:9px;gap:6px">
+      <button type="button" id="btnSaveCfg" style="flex:1">Simpan Setelan</button>
+      <button type="button" id="btnProbe" class="alt">Muat Menu Terbuka</button>
+      <button type="button" id="btnClear" class="danger sm">Hapus Cache</button>
+    </div>
+    <div id="cfgNote" class="ok hidden"></div>
+
+    <div class="picker-box hidden" id="pickerBox">
+      <div class="row">
+        <span class="small" style="color:#e6edf5" id="pickerTitle">Menu Terbuka</span>
+        <button type="button" id="btnHidePicker" class="alt sm">Tutup</button>
+      </div>
+      <div class="mode-pills" id="modePills">
+        <span class="mode-pill on" data-mode="back">Tap = Set Back</span>
+        <span class="mode-pill" data-mode="next">Tap = Set Right/Next</span>
+        <span class="mode-pill" data-mode="prev">Tap = Set Left/Prev</span>
+        <span class="mode-pill" data-mode="excl">Tap = Toggle Exclude</span>
+        <span class="mode-pill" data-mode="cat">Tap = Toggle Kategori</span>
+      </div>
+      <div class="menu-grid" id="menuGrid"></div>
+    </div>
+  </details>
+</div>
+
+<div class="box">
+  <div class="search-row">
+    <input type="search" id="inSearch" placeholder="Cari nama item, ID, lore, atau harga...">
+    <select id="selSort">
+      <option value="order">Urutan</option>
+      <option value="buy_asc">Beli: Termurah</option>
+      <option value="unit_buy_asc">Beli/pcs: Termurah</option>
+      <option value="buy_desc">Beli: Termahal</option>
+      <option value="sell_desc">Jual: Termahal</option>
+      <option value="unit_sell_desc">Jual/pcs: Termahal</option>
+      <option value="sell_asc">Jual: Termurah</option>
+      <option value="name">Nama A-Z</option>
+      <option value="slot">Slot</option>
+    </select>
+  </div>
+  <div class="filter-strip" id="priceFilters">
+    <span class="fchip on" data-pf="all">Semua</span>
+    <span class="fchip" data-pf="buy">Bisa Dibeli</span>
+    <span class="fchip" data-pf="sell">Bisa Dijual</span>
+  </div>
+  <div class="cat-strip" id="catStrip"></div>
+  <div class="row hidden" id="catActionRow" style="margin-top:8px">
+    <span class="small" id="catActionInfo"></span>
+    <button type="button" id="btnScanCat" class="alt sm">Scan Ulang Kategori Ini</button>
+  </div>
+</div>
+
+<div class="list" id="resultList">
+  <div class="empty">Belum ada data item untuk server ini.<br>Atur slot Back / Right bila perlu, lalu tekan <b>Scan Shop</b>.</div>
+</div>
+
+<script>
+(function(){
+  var DEFAULT_ICONS = [
+    'https://assets.mcasset.cloud/26.2/assets/minecraft/textures/item/{name}.png',
+    'https://assets.mcasset.cloud/26.2/assets/minecraft/textures/block/{name}.png',
+    'https://blocksitems.com/api/v2/items/minecraft:{name}/icon.png?size=64',
+    'https://blocksitems.com/api/v2/blocks/minecraft:{name}/render.png?angle=iso&size=64'
+  ];
+
+  var KW_RE = /\b(harga\s+beli|harga\s+jual|buy\s+price|sell\s+price|buy|purchase|beli|sell|jual|price|harga|cost|worth)\b/ig;
+  var DIS_RE = /\b(disabled|n\/a|none|not\s+buyable|cannot\s+buy|cannot\s+be\s+bought|tidak\s+bisa\s+dibeli|unbuyable|not\s+sellable|cannot\s+sell|cannot\s+be\s+sold|tidak\s+bisa\s+dijual|tidak\s+dapat\s+dijual|unsellable|non-sellable|tidak\s+ada)\b/i;
+  var NUM_RE = /(\$|\brp\.?|\bidr\b|€|£|¥|⛁)?\s*([0-9][0-9.,]*)\s*(rb|ribu|jt|juta|miliar|k|m|b|t)?(\s*(?:\$|coins?|money|tokens?|emeralds?|xp|idr|x))?/ig;
+
+  var state = {
+    server: '',
+    config: {
+      open_cmd: '/shop',
+      back_slot: 49,
+      next_slot: 53,
+      prev_slot: 45,
+      nav_ref_len: 54,
+      adaptive_nav: true,
+      category_slots: '',
+      exclude_slots: '',
+      click_delay_ms: 700,
+      open_delay_ms: 1200,
+      max_pages: 30,
+      skip_glass: true
+    },
+    items: [],
+    last_scan_ms: 0,
+    categories_count: 0,
+    scan: { running: false, phase: '', category: '', page: 0, cat_index: 0, cat_total: 0, found_count: 0, error: '' },
+    open_menu: null,
+    activeCat: '',
+    priceFilter: 'all',
+    query: '',
+    sort: 'order',
+    pickMode: 'back',
+    navRefLen: 54,
+    expanded: {}
+  };
+
+  var iconCache = {};
+  var cfgNoteTimer = null;
+
+  function $(id){ return document.getElementById(id); }
+  function emit(action, payload){
+    if (window.Android && Android.emit) {
+      Android.emit(String(action), JSON.stringify(payload || {}));
+    }
+  }
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = String(text);
+    return e;
+  }
+  function hue(name){
+    var h = 0;
+    for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+    return h;
+  }
+  function abbr(name){
+    var parts = String(name || '?').split('_');
+    var a = parts[0].charAt(0).toUpperCase();
+    var b = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() : parts[0].charAt(1);
+    return a + (b || '');
+  }
+  function parseCsvInts(str){
+    var out = [];
+    String(str || '').split(/[\s,]+/).forEach(function(p){
+      if (!p) return;
+      var n = parseInt(p, 10);
+      if (!isNaN(n) && n >= 0 && n < 54 && out.indexOf(n) < 0) out.push(n);
+    });
+    return out;
+  }
+  function toggleCsvInt(str, n){
+    var arr = parseCsvInts(str);
+    var idx = arr.indexOf(n);
+    if (idx >= 0) arr.splice(idx, 1);
+    else arr.push(n);
+    return arr.join(',');
+  }
+  function normalizeRefLen(len){
+    var n = parseInt(len, 10);
+    return (n >= 9 && n <= 54 && n % 9 === 0) ? n : 54;
+  }
+  function adaptSlot(raw, topLen, adaptiveNav, refLen){
+    if (raw == null || raw < 0 || raw >= 54 || !topLen) return -1;
+    if (!adaptiveNav || topLen % 9 !== 0) return raw < topLen ? raw : -1;
+    var baseRef = normalizeRefLen(refLen);
+    var effRef = (raw >= baseRef) ? normalizeRefLen((Math.floor(raw / 9) + 1) * 9) : baseRef;
+    var bottomStart = Math.max(0, effRef - 9);
+    if (raw >= bottomStart && raw < effRef){
+      return (topLen - 9) + (raw % 9);
+    }
+    return raw < topLen ? raw : -1;
+  }
+  function formatCfgSummary(c){
+    return 'Cmd: ' + (c.open_cmd || '(manual)')
+      + ' · Back: ' + c.back_slot
+      + ' · Right: ' + c.next_slot
+      + (c.adaptive_nav ? (' · Auto-Bawah (' + normalizeRefLen(c.nav_ref_len) + 's)') : '');
+  }
+  function fmtAgo(ms){
+    if (!ms) return 'Belum pernah scan';
+    var sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (sec < 60) return 'Baru saja';
+    var min = Math.floor(sec / 60);
+    if (min < 60) return min + 'm lalu';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + 'j lalu';
+    return Math.floor(hr / 24) + 'h lalu';
+  }
+
+  /* ---------- parser harga Beli & Jual (fallback untuk cache lama juga) ---------- */
+  function parseNumToken(rawNum, suf){
+    var numStr = String(rawNum || '').replace(/[.,]+$/, '');
+    if (!numStr) return null;
+    var s = String(suf || '').toLowerCase();
+    var mult = 1;
+    if (s === 'k' || s === 'rb' || s === 'ribu') mult = 1e3;
+    else if (s === 'm' || s === 'jt' || s === 'juta') mult = 1e6;
+    else if (s === 'b' || s === 'miliar') mult = 1e9;
+    else if (s === 't') mult = 1e12;
+
+    var hasDot = numStr.indexOf('.') >= 0;
+    var hasCom = numStr.indexOf(',') >= 0;
+    var cleaned = numStr;
+    if (hasDot && hasCom){
+      var ld = numStr.lastIndexOf('.');
+      var lc = numStr.lastIndexOf(',');
+      if (ld > lc && numStr.length - ld - 1 <= 2) cleaned = numStr.split(',').join('');
+      else if (lc > ld && numStr.length - lc - 1 <= 2) cleaned = numStr.split('.').join('').replace(',', '.');
+      else cleaned = numStr.replace(/[.,]/g, '');
+    } else if (hasCom){
+      var cp = numStr.split(',');
+      var all3 = cp.length > 1;
+      for (var i = 1; i < cp.length; i++){ if (cp[i].length !== 3) all3 = false; }
+      if (all3 && cp[0] !== '0') cleaned = cp.join('');
+      else if (cp.length === 2 && cp[1].length <= 2) cleaned = cp[0] + '.' + cp[1];
+      else cleaned = cp.join('');
+    } else if (hasDot){
+      var dp = numStr.split('.');
+      if (dp.length > 2 || (dp.length === 2 && dp[1].length === 3 && dp[0] !== '0')) cleaned = dp.join('');
+    }
+    var val = parseFloat(cleaned) * mult;
+    return (isFinite(val) && val >= 0) ? val : null;
+  }
+
+  function extractFromSlice(sl){
+    if (DIS_RE.test(sl)) return null;
+    var sub = sl;
+    var seps = [':', '='];
+    for (var i = 0; i < seps.length; i++){
+      var idx = sl.indexOf(seps[i]);
+      if (idx >= 0){
+        var after = sl.slice(idx + 1);
+        if (/[0-9]/.test(after)){ sub = after; break; }
+      }
+    }
+    var best = null;
+    var bestScore = -1;
+    NUM_RE.lastIndex = 0;
+    var m;
+    while ((m = NUM_RE.exec(sub)) !== null){
+      var pre = !!m[1];
+      var numS = m[2] || '';
+      var suf = m[3] || '';
+      var postTrim = (m[4] || '').trim().toLowerCase();
+      if (postTrim === 'x' && !pre && !suf) continue;
+      var val = parseNumToken(numS, suf);
+      if (val == null) continue;
+      var score = (pre || suf || (postTrim && postTrim !== 'x')) ? 10 : 0;
+      if (score > bestScore){ bestScore = score; best = val; }
+    }
+    return best;
+  }
+
+  function parseBuySellLore(lines){
+    var buy = null, sell = null, gen = null;
+    for (var i = 0; i < lines.length; i++){
+      var line = String(lines[i] || '');
+      KW_RE.lastIndex = 0;
+      var matches = [];
+      var m;
+      while ((m = KW_RE.exec(line)) !== null){
+        matches.push({ kw: m[1].toLowerCase(), end: m.index + m[0].length, start: m.index });
+      }
+      if (!matches.length) continue;
+      for (var j = 0; j < matches.length; j++){
+        var end = matches[j].end;
+        var nxt = (j + 1 < matches.length) ? matches[j + 1].start : line.length;
+        var val = extractFromSlice(line.slice(end, nxt));
+        if (val == null) continue;
+        var kw = matches[j].kw;
+        if (kw.indexOf('buy') >= 0 || kw.indexOf('beli') >= 0 || kw.indexOf('purchase') >= 0){
+          if (buy == null) buy = val;
+        } else if (kw.indexOf('sell') >= 0 || kw.indexOf('jual') >= 0){
+          if (sell == null) sell = val;
+        } else if (gen == null){
+          gen = val;
+        }
+      }
+    }
+    if (buy == null) buy = gen;
+    return { buy: buy, sell: sell };
+  }
+
+  function enrichItems(arr){
+    return (arr || []).map(function(it){
+      var copy = {};
+      for (var k in it) copy[k] = it[k];
+      var hasBuy = typeof copy.buy_price === 'number' && isFinite(copy.buy_price);
+      var hasSell = typeof copy.sell_price === 'number' && isFinite(copy.sell_price);
+      if (!hasBuy && !hasSell){
+        var lines = (copy.lore && copy.lore.length) ? copy.lore : (copy.price ? [copy.price] : []);
+        if (lines.length){
+          var parsed = parseBuySellLore(lines);
+          if (parsed.buy != null){ copy.buy_price = parsed.buy; hasBuy = true; }
+          if (parsed.sell != null){ copy.sell_price = parsed.sell; hasSell = true; }
+        }
+      }
+      var cnt = Math.max(1, Number(copy.count || 1));
+      if (hasBuy && typeof copy.unit_buy_price !== 'number') copy.unit_buy_price = copy.buy_price / cnt;
+      if (hasSell && typeof copy.unit_sell_price !== 'number') copy.unit_sell_price = copy.sell_price / cnt;
+      return copy;
+    });
+  }
+
+  function fmtPrice(v){
+    if (typeof v !== 'number' || !isFinite(v)) return '';
+    return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+
+  function resolveIcon(id, hash, cb){
+    var key = hash ? ('h:' + hash) : ('i:' + id);
+    if (iconCache[key] !== undefined){ cb(iconCache[key]); return; }
+    if (hash){
+      var u = 'https://textures.minecraft.net/texture/' + hash;
+      iconCache[key] = u;
+      cb(u);
+      return;
+    }
+    var urls = DEFAULT_ICONS.map(function(t){ return t.split('{name}').join(id); });
+    var idx = 0;
+    function next(){
+      if (idx >= urls.length){ iconCache[key] = ''; cb(''); return; }
+      var probe = new Image();
+      probe.onload = function(){ iconCache[key] = urls[idx]; cb(urls[idx]); };
+      probe.onerror = function(){ idx++; next(); };
+      probe.src = urls[idx];
+    }
+    next();
+  }
+
+  function mountIcon(host, id, hash){
+    var ph = el('div', 'ph', abbr(id));
+    ph.style.background = 'hsl(' + hue(id) + ',42%,36%)';
+    host.appendChild(ph);
+    resolveIcon(id, hash, function(url){
+      if (!url) return;
+      var img = document.createElement('img');
+      img.onload = function(){ ph.style.display = 'none'; };
+      img.src = url;
+      host.appendChild(img);
+    });
+  }
+
+  function readCfgFromInputs(){
+    var b = parseInt($('inBack').value, 10);
+    var n = parseInt($('inNext').value, 10);
+    var p = parseInt($('inPrev').value, 10);
+    var mp = parseInt($('inMaxPages').value, 10);
+    var cd = parseInt($('inDelay').value, 10);
+    var od = parseInt($('inOpenDelay').value, 10);
+    var bs = isNaN(b) ? -1 : Math.max(-1, Math.min(53, b));
+    var ns = isNaN(n) ? -1 : Math.max(-1, Math.min(53, n));
+    var ps = isNaN(p) ? -1 : Math.max(-1, Math.min(53, p));
+    var refLen = normalizeRefLen(state.navRefLen);
+    var maxNav = Math.max(bs, ns, ps);
+    if (maxNav >= refLen){
+      refLen = normalizeRefLen((Math.floor(maxNav / 9) + 1) * 9);
+      state.navRefLen = refLen;
+    }
+    return {
+      open_cmd: $('inCmd').value.trim(),
+      back_slot: bs,
+      next_slot: ns,
+      prev_slot: ps,
+      nav_ref_len: refLen,
+      adaptive_nav: !!$('inAdaptiveNav').checked,
+      category_slots: parseCsvInts($('inCats').value).join(','),
+      exclude_slots: parseCsvInts($('inExcl').value).join(','),
+      click_delay_ms: isNaN(cd) ? 700 : Math.max(250, Math.min(5000, cd)),
+      open_delay_ms: isNaN(od) ? 1200 : Math.max(400, Math.min(8000, od)),
+      max_pages: isNaN(mp) ? 30 : Math.max(1, Math.min(80, mp)),
+      skip_glass: !!$('inSkipGlass').checked
+    };
+  }
+
+  function writeCfgToInputs(c){
+    $('inCmd').value = c.open_cmd != null ? c.open_cmd : '/shop';
+    $('inBack').value = c.back_slot != null ? c.back_slot : 49;
+    $('inNext').value = c.next_slot != null ? c.next_slot : 53;
+    $('inPrev').value = c.prev_slot != null ? c.prev_slot : 45;
+    state.navRefLen = normalizeRefLen(c.nav_ref_len);
+    $('inAdaptiveNav').checked = c.adaptive_nav !== false;
+    $('inMaxPages').value = c.max_pages != null ? c.max_pages : 30;
+    $('inDelay').value = c.click_delay_ms != null ? c.click_delay_ms : 700;
+    $('inOpenDelay').value = c.open_delay_ms != null ? c.open_delay_ms : 1200;
+    $('inCats').value = Array.isArray(c.category_slots) ? c.category_slots.join(',') : (c.category_slots || '');
+    $('inExcl').value = Array.isArray(c.exclude_slots) ? c.exclude_slots.join(',') : (c.exclude_slots || '');
+    $('inSkipGlass').checked = c.skip_glass !== false;
+    $('cfgSummary').textContent = formatCfgSummary(readCfgFromInputs());
+  }
+
+  function showCfgNote(txt){
+    var n = $('cfgNote');
+    n.textContent = txt;
+    n.className = 'ok';
+    clearTimeout(cfgNoteTimer);
+    cfgNoteTimer = setTimeout(function(){ n.className = 'ok hidden'; }, 2400);
+  }
+
+  function renderHeader(){
+    $('srvBadge').textContent = state.server || 'offline';
+    $('metaLine').textContent = state.items.length + ' item tersimpan · ' + fmtAgo(state.last_scan_ms);
+    var running = !!(state.scan && state.scan.running);
+    var bFull = $('btnScanFull');
+    bFull.textContent = running ? 'Stop Scan' : 'Scan Shop';
+    bFull.className = running ? 'danger' : '';
+    $('btnScanCur').disabled = running;
+    if ($('btnScanCat')) $('btnScanCat').disabled = running;
+
+    var s = state.scan || {};
+    var showBox = !!(running || s.phase || s.error);
+    $('progBox').className = 'prog-box' + (showBox ? '' : ' hidden');
+    if (showBox){
+      $('progText').textContent = s.phase || (running ? 'Memindai...' : 'Siap');
+      $('progCount').textContent = s.found_count ? (s.found_count + ' item') : '';
+      var hasTotal = running && s.cat_total > 0;
+      $('progBarWrap').className = 'prog-bar' + (hasTotal ? '' : ' hidden');
+      if (hasTotal){
+        $('progFill').style.width = Math.min(100, Math.round((s.cat_index / s.cat_total) * 100)) + '%';
+      }
+      $('progErr').textContent = s.error || '';
+      $('progErr').className = 'err' + (s.error ? '' : ' hidden');
+    }
+  }
+
+  function renderPicker(){
+    var m = state.open_menu;
+    if (!m || !m.gui){
+      if (m && m.gui === false && !$('pickerBox').classList.contains('hidden')){
+        $('pickerTitle').textContent = 'Belum ada menu GUI terbuka (buka /shop dulu)';
+        $('menuGrid').textContent = '';
+      }
+      return;
+    }
+    $('pickerBox').className = 'picker-box';
+    $('pickerTitle').textContent = (m.title || 'Menu Terbuka') + ' (' + m.top_len + ' slot)';
+    var grid = $('menuGrid');
+    grid.textContent = '';
+    var c = readCfgFromInputs();
+    var exArr = parseCsvInts(c.exclude_slots);
+    var catArr = parseCsvInts(c.category_slots);
+    var mBack = adaptSlot(c.back_slot, m.top_len, c.adaptive_nav, c.nav_ref_len);
+    var mNext = adaptSlot(c.next_slot, m.top_len, c.adaptive_nav, c.nav_ref_len);
+    var mPrev = adaptSlot(c.prev_slot, m.top_len, c.adaptive_nav, c.nav_ref_len);
+    var mExcl = exArr.map(function(s){ return adaptSlot(s, m.top_len, c.adaptive_nav, c.nav_ref_len); });
+
+    for (var i = 0; i < m.top_len; i++){
+      (function(idx){
+        var item = m.slots ? m.slots[idx] : null;
+        var cell = el('div', 'mslot' + (item && item.filler ? ' filler' : ''));
+        cell.appendChild(el('span', 'num', idx));
+        if (item){
+          mountIcon(cell, item.id, item.hash);
+          cell.title = '#' + idx + ' ' + item.label + ' (' + item.id + ')';
+        }
+        if (mBack === idx) cell.appendChild(el('span', 'tag tag-b', c.back_slot === idx ? 'B' : 'B*'));
+        else if (mNext === idx) cell.appendChild(el('span', 'tag tag-n', c.next_slot === idx ? 'R' : 'R*'));
+        else if (mPrev === idx) cell.appendChild(el('span', 'tag tag-p', c.prev_slot === idx ? 'L' : 'L*'));
+        else if (mExcl.indexOf(idx) >= 0) cell.appendChild(el('span', 'tag tag-x', exArr.indexOf(idx) >= 0 ? 'X' : 'X*'));
+        else if (catArr.indexOf(idx) >= 0) cell.appendChild(el('span', 'tag tag-k', 'K'));
+
+        cell.onclick = function(){
+          if (state.pickMode === 'back' || state.pickMode === 'next' || state.pickMode === 'prev'){
+            if (m.top_len >= 9 && m.top_len % 9 === 0) state.navRefLen = m.top_len;
+          }
+          if (state.pickMode === 'back') $('inBack').value = idx;
+          else if (state.pickMode === 'next') $('inNext').value = idx;
+          else if (state.pickMode === 'prev') $('inPrev').value = idx;
+          else if (state.pickMode === 'excl') $('inExcl').value = toggleCsvInt($('inExcl').value, idx);
+          else if (state.pickMode === 'cat') $('inCats').value = toggleCsvInt($('inCats').value, idx);
+          var next = readCfgFromInputs();
+          state.config = next;
+          $('cfgSummary').textContent = formatCfgSummary(next);
+          renderPicker();
+        };
+        grid.appendChild(cell);
+      })(i);
+    }
+  }
+
+  var catMetaMap = {};
+  function renderCategories(){
+    var counts = {};
+    var order = [];
+    catMetaMap = {};
+    for (var i = 0; i < state.items.length; i++){
+      var it = state.items[i];
+      var c = it.category || 'Lainnya';
+      if (!counts[c]){
+        counts[c] = 0;
+        order.push(c);
+        var path = Array.isArray(it.path) ? it.path : (it.category_slot != null && it.category_slot >= 0 ? [it.category_slot] : []);
+        catMetaMap[c] = { path: path, category_slot: it.category_slot != null ? it.category_slot : -1 };
+      }
+      counts[c]++;
+    }
+    if (state.activeCat && !counts[state.activeCat]) state.activeCat = '';
+    var box = $('catStrip');
+    box.textContent = '';
+    var allChip = el('div', 'cat-chip' + (state.activeCat === '' ? ' on' : ''), 'Semua (' + state.items.length + ')');
+    allChip.onclick = function(){ state.activeCat = ''; renderCategories(); renderResults(); };
+    box.appendChild(allChip);
+    for (var j = 0; j < order.length; j++){
+      (function(cat){
+        var ch = el('div', 'cat-chip' + (state.activeCat === cat ? ' on' : ''), cat + ' (' + counts[cat] + ')');
+        ch.onclick = function(){ state.activeCat = cat; renderCategories(); renderResults(); };
+        box.appendChild(ch);
+      })(order[j]);
+    }
+    var actionRow = $('catActionRow');
+    var meta = state.activeCat ? catMetaMap[state.activeCat] : null;
+    if (meta && meta.path && meta.path.length){
+      actionRow.className = 'row';
+      $('catActionInfo').textContent = state.activeCat + ' · ' + counts[state.activeCat] + ' item';
+    } else {
+      actionRow.className = 'row hidden';
+    }
+  }
+  function cmpNullableNum(va, vb, desc){
+    var aOk = typeof va === 'number' && isFinite(va);
+    var bOk = typeof vb === 'number' && isFinite(vb);
+    if (!aOk && !bOk) return 0;
+    if (!aOk) return 1;
+    if (!bOk) return -1;
+    return desc ? (vb - va) : (va - vb);
+  }
+
+  function renderResults(){
+    var q = state.query.trim().toLowerCase();
+    var list = state.items.filter(function(it){
+      if (state.activeCat && (it.category || 'Lainnya') !== state.activeCat) return false;
+      if (state.priceFilter === 'buy' && !(typeof it.buy_price === 'number' && isFinite(it.buy_price))) return false;
+      if (state.priceFilter === 'sell' && !(typeof it.sell_price === 'number' && isFinite(it.sell_price))) return false;
+      if (!q) return true;
+      if ((it.label || '').toLowerCase().indexOf(q) >= 0) return true;
+      if ((it.id || '').toLowerCase().indexOf(q) >= 0) return true;
+      if ((it.category || '').toLowerCase().indexOf(q) >= 0) return true;
+      if ((it.price || '').toLowerCase().indexOf(q) >= 0) return true;
+      var lore = it.lore || [];
+      for (var i = 0; i < lore.length; i++){
+        if (String(lore[i]).toLowerCase().indexOf(q) >= 0) return true;
+      }
+      var ench = it.ench || [];
+      for (var j = 0; j < ench.length; j++){
+        if (String(ench[j]).toLowerCase().indexOf(q) >= 0) return true;
+      }
+      return false;
+    });
+
+    if (state.sort === 'buy_asc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.buy_price, b.buy_price, false); });
+    } else if (state.sort === 'unit_buy_asc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.unit_buy_price, b.unit_buy_price, false); });
+    } else if (state.sort === 'buy_desc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.buy_price, b.buy_price, true); });
+    } else if (state.sort === 'sell_desc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.sell_price, b.sell_price, true); });
+    } else if (state.sort === 'unit_sell_desc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.unit_sell_price, b.unit_sell_price, true); });
+    } else if (state.sort === 'sell_asc'){
+      list = list.slice().sort(function(a, b){ return cmpNullableNum(a.sell_price, b.sell_price, false); });
+    } else if (state.sort === 'name'){
+      list = list.slice().sort(function(a, b){
+        return String(a.label || a.id).localeCompare(String(b.label || b.id));
+      });
+    } else if (state.sort === 'slot'){
+      list = list.slice().sort(function(a, b){ return (a.slot || 0) - (b.slot || 0); });
+    }
+
+    var box = $('resultList');
+    box.textContent = '';
+
+    if (!state.items.length){
+      box.appendChild(el('div', 'empty', 'Belum ada data item tersimpan di server ini. Atur slot Back/Right di Setelan lalu tekan Scan Shop.'));
+      return;
+    }
+    if (!list.length){
+      box.appendChild(el('div', 'empty', 'Tidak ada item yang cocok dengan filter/pencarian saat ini.'));
+      return;
+    }
+
+    var limit = Math.min(list.length, 200);
+    for (var i = 0; i < limit; i++){
+      (function(it, keyIdx){
+        var uid = (it.category_slot != null ? it.category_slot : 'x') + ':' + it.page + ':' + it.slot + ':' + it.id + ':' + keyIdx;
+        var card = el('div', 'card');
+        var top = el('div', 'card-top');
+
+        var ico = el('div', 'ico-box');
+        mountIcon(ico, it.id || 'stone', it.hash);
+        top.appendChild(ico);
+
+        var info = el('div', 'cinfo');
+        var titleText = (it.label || it.id || 'Item') + (it.count > 1 ? (' x' + it.count) : '');
+        info.appendChild(el('div', 'cname', titleText));
+
+        var hasBuy = typeof it.buy_price === 'number' && isFinite(it.buy_price);
+        var hasSell = typeof it.sell_price === 'number' && isFinite(it.sell_price);
+        if (hasBuy || hasSell){
+          var prow = el('div', 'price-row');
+          var cnt = Math.max(1, Number(it.count || 1));
+          if (hasBuy){
+            var buyTxt = 'Beli: ' + fmtPrice(it.buy_price);
+            if (cnt > 1 && typeof it.unit_buy_price === 'number') buyTxt += ' (' + fmtPrice(it.unit_buy_price) + '/pcs)';
+            prow.appendChild(el('span', 'pbadge buy', buyTxt));
+          }
+          if (hasSell){
+            var sellTxt = 'Jual: ' + fmtPrice(it.sell_price);
+            if (cnt > 1 && typeof it.unit_sell_price === 'number') sellTxt += ' (' + fmtPrice(it.unit_sell_price) + '/pcs)';
+            prow.appendChild(el('span', 'pbadge sell', sellTxt));
+          }
+          info.appendChild(prow);
+        } else if (it.price){
+          info.appendChild(el('div', 'cprice', it.price));
+        }
+
+        info.appendChild(el('div', 'cloc', (it.category || 'Shop') + ' · Hal ' + (it.page || 1) + ' · Slot #' + it.slot + ' · ' + it.id));
+        top.appendChild(info);
+
+        var openBtn = el('button', 'alt sm', 'Buka');
+        openBtn.type = 'button';
+        openBtn.onclick = function(ev){
+          ev.stopPropagation();
+          var itemPath = Array.isArray(it.path) ? it.path : (it.category_slot != null && it.category_slot >= 0 ? [it.category_slot] : []);
+          emit('open_target', {
+            category_slot: it.category_slot != null ? it.category_slot : -1,
+            path: itemPath,
+            page: it.page || 1,
+            slot: it.slot
+          });
+        };
+        top.appendChild(openBtn);
+        card.appendChild(top);
+
+        var hasDetails = (it.lore && it.lore.length) || (it.ench && it.ench.length);
+        if (hasDetails){
+          var loreBox = el('div', 'clore' + (state.expanded[uid] ? '' : ' hidden'));
+          if (it.ench && it.ench.length){
+            loreBox.appendChild(el('div', '', 'Enchant: ' + it.ench.join(', ')));
+          }
+          if (it.lore && it.lore.length){
+            for (var j = 0; j < it.lore.length; j++){
+              loreBox.appendChild(el('div', '', it.lore[j]));
+            }
+          }
+          card.appendChild(loreBox);
+          card.onclick = function(){
+            state.expanded[uid] = !state.expanded[uid];
+            loreBox.className = 'clore' + (state.expanded[uid] ? '' : ' hidden');
+          };
+        }
+
+        box.appendChild(card);
+      })(list[i], i);
+    }
+
+    if (list.length > limit){
+      box.appendChild(el('div', 'small', 'Menampilkan ' + limit + ' dari ' + list.length + ' hasil. Persempit pencarian untuk hasil lainnya.'));
+    }
+  }
+
+  function applyDataPayload(d){
+    if (d.server) state.server = d.server;
+    if (d.config){
+      state.config = d.config;
+      writeCfgToInputs(d.config);
+    }
+    if (Array.isArray(d.items)) state.items = enrichItems(d.items);
+    if (d.last_scan_ms != null) state.last_scan_ms = d.last_scan_ms;
+    if (d.categories_count != null) state.categories_count = d.categories_count;
+    if (!state.items.length) $('detCfg').open = true;
+    renderHeader();
+    renderCategories();
+    renderResults();
+  }
+
+  window.__tabMsg = function(msg){
+    if (!msg) return;
+    if (msg.type === 'sync'){
+      var shopStore = msg.storage && msg.storage.shopscanner;
+      if (shopStore && shopStore.servers){
+        if (state.server && shopStore.servers[state.server]){
+          var srv = shopStore.servers[state.server];
+          applyDataPayload({
+            server: state.server,
+            config: srv.config,
+            items: srv.items || [],
+            last_scan_ms: srv.last_scan_ms || 0,
+            categories_count: srv.categories_count || 0
+          });
+        }
+      }
+      return;
+    }
+    if (msg.t === 'web' && msg.ch === 'shopscanner' && msg.v){
+      var v = msg.v;
+      if (v.type === 'data'){
+        applyDataPayload(v);
+      } else if (v.type === 'progress'){
+        if (v.server) state.server = v.server;
+        if (v.scan) state.scan = v.scan;
+        renderHeader();
+      } else if (v.type === 'menu'){
+        state.open_menu = v.open_menu || null;
+        renderPicker();
+      }
+    }
+  };
+
+  $('btnScanFull').onclick = function(){
+    if (state.scan && state.scan.running){
+      emit('scan_stop', {});
+    } else {
+      var cfg = readCfgFromInputs();
+      emit('scan_start', { mode: 'full', config: cfg });
+    }
+  };
+  $('btnScanCur').onclick = function(){
+    var cfg = readCfgFromInputs();
+    emit('scan_start', { mode: 'current', config: cfg });
+  };
+  $('btnScanCat').onclick = function(){
+    var meta = state.activeCat ? catMetaMap[state.activeCat] : null;
+    if (!meta || !meta.path || !meta.path.length) return;
+    var cfg = readCfgFromInputs();
+    emit('scan_start', {
+      mode: 'single_cat',
+      category: state.activeCat,
+      path: meta.path,
+      category_slot: meta.category_slot,
+      config: cfg
+    });
+  };
+  $('btnSaveCfg').onclick = function(){
+    var cfg = readCfgFromInputs();
+    state.config = cfg;
+    emit('save_config', cfg);
+    showCfgNote('Setelan server disimpan.');
+  };
+  $('btnProbe').onclick = function(){
+    $('pickerBox').className = 'picker-box';
+    $('pickerTitle').textContent = 'Mengambil menu terbuka...';
+    emit('probe_menu', {});
+  };
+  $('btnHidePicker').onclick = function(){
+    $('pickerBox').className = 'picker-box hidden';
+  };
+  $('btnClear').onclick = function(){
+    emit('clear_cache', {});
+    showCfgNote('Cache item dibersihkan.');
+  };
+
+  var pills = $('modePills').querySelectorAll('.mode-pill');
+  for (var i = 0; i < pills.length; i++){
+    (function(pill){
+      pill.onclick = function(){
+        state.pickMode = pill.getAttribute('data-mode') || 'back';
+        for (var j = 0; j < pills.length; j++){
+          pills[j].className = 'mode-pill' + (pills[j] === pill ? ' on' : '');
+        }
+      };
+    })(pills[i]);
+  }
+
+  var pfChips = $('priceFilters').querySelectorAll('.fchip');
+  for (var k = 0; k < pfChips.length; k++){
+    (function(chip){
+      chip.onclick = function(){
+        state.priceFilter = chip.getAttribute('data-pf') || 'all';
+        for (var m = 0; m < pfChips.length; m++){
+          pfChips[m].className = 'fchip' + (pfChips[m] === chip ? ' on' : '');
+        }
+        renderResults();
+      };
+    })(pfChips[k]);
+  }
+
+  $('inSearch').oninput = function(e){
+    state.query = e.target.value || '';
+    renderResults();
+  };
+  $('selSort').onchange = function(e){
+    state.sort = e.target.value || 'order';
+    renderResults();
+  };
+
+  function syncCfgLive(){
+    var next = readCfgFromInputs();
+    state.config = next;
+    $('cfgSummary').textContent = formatCfgSummary(next);
+    if (state.open_menu && state.open_menu.gui) renderPicker();
+  }
+  ['inCmd', 'inBack', 'inNext', 'inPrev', 'inCats', 'inExcl'].forEach(function(id){
+    $(id).oninput = syncCfgLive;
+  });
+  $('inAdaptiveNav').onchange = syncCfgLive;
+  $('inSkipGlass').onchange = syncCfgLive;
+
+  if (window.Android && Android.refresh) Android.refresh();
+})();
+</script>
+</body>
+</html>

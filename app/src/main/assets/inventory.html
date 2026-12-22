@@ -1,0 +1,1251 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:10px;background:#0f141a;color:#e6edf5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;overflow-x:hidden}
+h3{margin:0 0 6px;font-size:13px;font-weight:600;color:#cbd5e1;letter-spacing:.01em}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.note{color:#7dd3fc;font-size:12px;overflow-wrap:anywhere;flex:1;min-height:16px}
+.small{color:#94a3b8;font-size:11px;font-variant-numeric:tabular-nums}
+.cfgbtn{background:#161d26;color:#cbd5e1;border:1px solid #263242;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer}
+.cfgbtn.open{border-color:#34d399;color:#34d399}
+.cfgpanel{background:#161d26;border:1px solid #263242;border-radius:10px;padding:8px;margin-bottom:8px}
+.cfgpanel.hidden{display:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:#1e2733;color:#94a3b8;border:1px solid #2b3748;border-radius:8px;padding:5px 10px;font-size:11px;font-weight:500;cursor:pointer;user-select:none}
+.chip.on{background:#13382c;color:#6ee7b7;border-color:#10b981}
+.box{background:#161d26;border:1px solid #263242;border-radius:10px;padding:10px;margin:0 0 8px}
+.hidden{display:none}
+.row{display:flex;align-items:center;gap:8px;margin:4px 0}
+.lbl{width:42px;font-size:11px;color:#94a3b8}
+.bar{flex:1;height:9px;background:#0b0f14;border:1px solid #263242;border-radius:5px;overflow:hidden;position:relative}
+.fill{height:100%;width:0;transition:width .18s ease}
+.bartxt{width:96px;text-align:right;font-size:11px;color:#cbd5e1;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;background:#1e2733;border:1px solid #2b3748;border-radius:6px;padding:3px 8px;margin:2px 4px 2px 0;font-size:11px;color:#e2e8f0}
+.feedname{color:#6ee7b7;font-size:11px;font-weight:600;margin-top:6px}
+.cur{background:#0b0f14;border:1px solid #263242;border-radius:7px;padding:6px 8px;min-height:24px;overflow-wrap:anywhere;margin-top:3px}
+.hist{max-height:110px;overflow:auto;margin-top:4px;font-size:11px;color:#94a3b8}
+.hist div{border-bottom:1px solid #1e2733;padding:3px 0;overflow-wrap:anywhere}
+/* ===== tampilan inventory ala Minecraft ===== */
+.inv{position:relative;width:100%;max-width:440px;margin:6px auto;background:#c6c6c6;border:3px solid;border-color:#ffffff #555555 #555555 #ffffff;border-radius:3px}
+.slot{position:absolute;background:#8b8b8b;border:2px solid;border-color:#373737 #ffffff #ffffff #373737;overflow:hidden}
+.slot.sel{outline:3px solid #34d399;outline-offset:-3px;z-index:2}
+.slot.held{box-shadow:inset 0 0 0 2px #38bdf8}
+.ico{position:absolute;left:8%;top:8%;right:8%;bottom:8%}
+.ico img{position:absolute;left:0;top:0;width:100%;height:100%;image-rendering:pixelated;object-fit:contain}
+@keyframes glint{0%{background-position:-200% 0}100%{background-position:200% 0}}
+.ico.enchanted::after{content:'';position:absolute;top:0;left:0;right:0;bottom:0;background:linear-gradient(135deg,rgba(255,255,255,0) 40%,rgba(160,100,255,0.8) 50%,rgba(255,255,255,0) 60%);background-size:200% 200%;animation:glint 2s linear infinite;pointer-events:none;z-index:3}
+.ph{position:absolute;left:0;top:0;right:0;bottom:0;border-radius:3px;color:#fff;font-size:10px;font-weight:bold;display:flex;align-items:center;justify-content:center}
+.cnt{position:absolute;right:2px;bottom:0;color:#fff;font-weight:bold;font-size:11px;text-shadow:1px 1px 0 #3a3a3a;z-index:4}
+.dur{position:absolute;left:10%;right:10%;bottom:3px;height:3px;background:#000;z-index:4}
+.dur div{height:100%}
+.hint{position:absolute;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;color:#6d6d6d;font-size:12px;font-weight:bold}
+.model{position:absolute;background:#1b1b1b;border:2px solid;border-color:#373737 #ffffff #ffffff #373737;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.model img{max-width:100%;max-height:100%;image-rendering:pixelated}
+.fig{position:relative;width:50%;height:80%}
+.fig div{position:absolute;background:#7aa7d8}
+.arrow{position:absolute;color:#555;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center}
+.hotstrip{display:grid;grid-template-columns:repeat(9,1fr);gap:4px;max-width:440px;margin:6px auto 4px}
+.hotbtn{background:#1e2733;color:#cbd5e1;border:1px solid #2b3748;border-radius:6px;padding:5px 0;font-size:11px;font-weight:600;text-align:center;cursor:pointer;font-variant-numeric:tabular-nums}
+.hotbtn.active{background:#13382c;color:#6ee7b7;border-color:#10b981}
+.ctrl-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:6px}
+.ctrl-row{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.ctrl-btn{background:#1e2733;color:#cbd5e1;border:1px solid #2b3748;border-radius:7px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer}
+.ctrl-btn.on{background:#13382c;color:#6ee7b7;border-color:#10b981}
+.curs{display:flex;align-items:center;gap:8px;margin:6px 0 2px;min-height:24px}
+.curs .miniicon{position:relative;width:26px;height:26px;background:#8b8b8b;border:2px solid;border-color:#373737 #ffffff #ffffff #373737}
+/* ===== detail (Minecraft hover tooltip) ===== */
+.dhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.dclose{background:#1e2733;color:#94a3b8;border:1px solid #2b3748;border-radius:6px;padding:3px 9px;font-size:11px;cursor:pointer}
+.dmeta{display:flex;gap:10px;align-items:center;margin-bottom:6px}
+.dicon{position:relative;width:38px;height:38px;background:#8b8b8b;border:2px solid;border-color:#373737 #ffffff #ffffff #373737;flex:none}
+.mctip-outer{background:rgba(16,0,16,0.94);padding:2px;border-radius:3px;box-shadow:0 4px 14px rgba(0,0,0,0.65);margin:4px 0 8px}
+.mctip-frame{background:linear-gradient(180deg,rgba(80,0,255,0.65) 0%,rgba(40,0,127,0.65) 100%);padding:2px;border-radius:2px}
+.mctip-inner{background:rgba(16,0,16,0.96);padding:7px 9px;font-family:Arial,Roboto,sans-serif;font-size:13.5px;line-height:1.35;color:#ffffff;text-shadow:1.5px 1.5px 0 #1f1f1f;border-radius:1px}
+.mc-title{font-size:14.5px;overflow-wrap:anywhere}
+.mc-ench{color:#aaaaaa;overflow-wrap:anywhere}
+.mc-ench.curse{color:#ff5555}
+.mc-unbreak{color:#5555ff}
+.mc-lore{margin-top:4px}
+.mc-lore div{min-height:16px;overflow-wrap:anywhere}
+.mc-attrs{margin-top:5px}
+.mc-attr-hdr{color:#aaaaaa;margin-top:3px;overflow-wrap:anywhere}
+.mc-attr-hdr:first-child{margin-top:0}
+.mc-attr-line{padding-left:6px;overflow-wrap:anywhere}
+.mc-attr-line.pos{color:#5555ff}
+.mc-attr-line.neg{color:#ff5555}
+.mc-attr-line.base{color:#00aa00}
+.mc-tech{margin-top:5px;overflow-wrap:anywhere}
+.mc-dur{color:#aaaaaa}
+.mc-id{color:#555555;font-size:12.5px}
+.invhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:6px;margin:8px 0}
+.btns.more{margin:6px 0 8px}
+button{background:#1f4d3f;color:#ecfdf5;border:1px solid #2b6b56;border-radius:8px;padding:9px 6px;font-weight:600;font-size:12px;cursor:pointer}
+button.danger{background:#6b2329;border-color:#99333b;color:#fee2e2}
+button.alt{background:#1e2733;border-color:#2b3748;color:#cbd5e1}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px;color:#94a3b8;max-height:220px;overflow:auto;background:#0b0f14;border:1px solid #263242;padding:6px;border-radius:6px;margin-top:6px}
+.copy-btn{background:transparent;color:#94a3b8;border:0;font-size:12px;font-family:sans-serif;display:inline-flex;align-items:center;gap:4px;cursor:pointer;float:right;padding:4px 8px;border-radius:4px}
+.copy-btn:hover{background:rgba(255,255,255,0.08);color:#fff}
+.copy-btn svg{width:14px;height:14px;fill:currentColor}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="note" id="note">Menunggu bot...</div>
+  <button class="cfgbtn" id="btnToggleCfg" type="button">Tampilan</button>
+</div>
+<div class="cfgpanel hidden" id="cfgPanel">
+  <div class="chips" id="chips"></div>
+</div>
+<div id="secStatus" class="box hidden">
+  <div id="infoLine" class="small" style="margin-bottom:6px"></div>
+  <div class="row"><span class="lbl">HP</span><div class="bar"><div class="fill" id="hpFill" style="background:#ef4444"></div></div><span class="bartxt" id="hpTxt"></span></div>
+  <div class="row"><span class="lbl">Lapar</span><div class="bar"><div class="fill" id="foodFill" style="background:#f59e0b"></div></div><span class="bartxt" id="foodTxt"></span></div>
+  <div class="row"><span class="lbl">XP</span><div class="bar"><div class="fill" id="xpFill" style="background:#10b981"></div></div><span class="bartxt" id="xpTxt"></span></div>
+</div>
+<div id="secCtrl" class="box">
+  <details id="detCtrl">
+    <summary class="small" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center">
+      <span>Kontrol Pandang &amp; Sneak</span>
+      <span id="ctrlMeta" style="color:#cbd5e1;font-variant-numeric:tabular-nums">Yaw 0 · Pitch 0</span>
+    </summary>
+    <div class="ctrl-row">
+      <button class="ctrl-btn" id="btnSneak" type="button">Sneak: Mati</button>
+      <button class="ctrl-btn" id="btnLookFront" type="button">Depan (0°)</button>
+      <button class="ctrl-btn" id="btnLookDown" type="button">Bawah (+90°)</button>
+      <button class="ctrl-btn" id="btnLookUp" type="button">Atas (-90°)</button>
+    </div>
+    <div class="ctrl-grid">
+      <button class="ctrl-btn" id="btnYawL45" type="button">◄ Kiri 45°</button>
+      <button class="ctrl-btn" id="btnPitchUp" type="button">▲ Atas 15°</button>
+      <button class="ctrl-btn" id="btnYawR45" type="button">Kanan 45° ►</button>
+      <button class="ctrl-btn" id="btnYawL15" type="button">◄ Kiri 15°</button>
+      <button class="ctrl-btn" id="btnPitchDown" type="button">▼ Bawah 15°</button>
+      <button class="ctrl-btn" id="btnYawR15" type="button">Kanan 15° ►</button>
+    </div>
+  </details>
+</div>
+<div id="secEffects" class="box hidden">
+  <h3>Efek Aktif</h3>
+  <div id="effects"></div>
+</div>
+<div id="secBoss" class="box hidden">
+  <h3>Bossbar</h3>
+  <div id="boss"></div>
+</div>
+<div id="secInv" class="box hidden">
+  <div class="invhead">
+    <h3 style="margin:0" id="invTitle">Inventory</h3>
+    <button class="danger hidden" id="btnCloseMenu" style="padding:5px 10px;font-size:11px">Tutup menu</button>
+  </div>
+  <div class="inv" id="invBox"></div>
+  <div class="hotstrip" id="hotStrip"></div>
+  <div class="curs" id="cursor"></div>
+  <div class="small" id="hint"></div>
+  <details style="margin-top:4px">
+    <summary class="small" style="cursor:pointer">Info aset ikon</summary>
+    <div class="small" id="iconStat" style="margin-top:3px"></div>
+    <div class="small" id="iconFail"></div>
+  </details>
+</div>
+<div id="secDetail" class="box hidden">
+  <div class="dhead">
+    <h3 style="margin:0">Detail Slot</h3>
+    <button class="dclose" id="btnCloseDetail" type="button">Tutup</button>
+  </div>
+  <div class="dmeta"><div class="dicon" id="dIcon"></div><div class="small" id="dMeta">Pilih sebuah slot</div></div>
+  <div class="mctip-outer hidden" id="dTip">
+    <div class="mctip-frame">
+      <div class="mctip-inner">
+        <div class="mc-title" id="dName"></div>
+        <div id="dEnch"></div>
+        <div class="mc-lore" id="dLore"></div>
+        <div class="mc-attrs" id="dAttrs"></div>
+        <div class="mc-tech" id="dTech"></div>
+      </div>
+    </div>
+  </div>
+  <div class="btns" id="btns"></div>
+  <details id="moreActs" class="hidden" style="margin-bottom:6px">
+    <summary class="small" style="cursor:pointer;margin-bottom:4px">Aksi lainnya</summary>
+    <div class="btns more" id="btnsMore"></div>
+  </details>
+  <details>
+    <summary class="small" style="cursor:pointer; margin-bottom:6px;">Data mentah (debug)</summary>
+    <button class="copy-btn" id="btnCopyRaw">
+      <svg viewBox="0 0 24 24"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+      Copy
+    </button>
+    <div style="clear:both;"></div>
+    <pre id="dRaw"></pre>
+  </details>
+</div>
+<div id="secFeed" class="box hidden">
+  <div class="invhead" style="margin-bottom:2px">
+    <h3 style="margin:0">Teks Server</h3>
+    <button class="alt" id="clearFeed" style="padding:4px 8px;font-size:11px">Bersihkan</button>
+  </div>
+  <div id="feed"></div>
+</div>
+<script>
+window.tab = {
+  send: function(p){ if (window.Android) Android.send(String(p.action), p.slot == null ? -1 : (p.slot|0), String(p.kind || '')); },
+  onMessage: function(cb){ window.__cb = cb; var q = window.__q || []; window.__q = []; for (var i = 0; i < q.length; i++) cb(q[i]); }
+};
+window.__tabMsg = function(m){ if (window.__cb) window.__cb(m); else (window.__q = window.__q || []).push(m); };
+</script>
+<script>
+var cfg = {status:true,effects:true,boss:true,bar:true,title:true,subtitle:true,inv:true,icons:true,skin:true};
+var CHIPS = [
+  ['inv','Inventory'],['status','Status'],['effects','Efek'],['boss','Bossbar'],
+  ['bar','Action bar'],['title','Title'],['subtitle','Subtitle'],['icons','Ikon'],['skin','Skin']
+];
+var DEFAULT_ICONS = [
+  'https://blocksitems.com/api/v2/items/minecraft:{name}/icon.png?size=64',
+  'https://blocksitems.com/api/v2/blocks/minecraft:{name}/render.png?angle=iso&size=64',
+  'https://assets.mcasset.cloud/26.2/assets/minecraft/textures/item/{name}.png',
+  'https://assets.mcasset.cloud/26.2/assets/minecraft/textures/block/{name}.png'
+];
+var MC_ASSET_ITEM_BASE = 'https://assets.mcasset.cloud/26.2/assets/minecraft/textures/item/';
+var iconTpl = DEFAULT_ICONS.slice();
+var skinTpl = [];
+var botName = 'Steve';
+var snap = null;
+var sel = -1;
+var slotEls = {};
+var iconCache = {};
+var iconStat = {ok:0, fail:0, builtin:0};
+var iconPending = {};
+var iconFailed = [];
+var lastIconSrc = '';
+var dblAction = 'left';
+var lastTap = {i:-1, t:0};
+var effectsList = [];
+var effectsAt = 0;
+var feedData = {bar:null, title:null, subtitle:null};
+var FEED_NAMES = {bar:'Action bar', title:'Title', subtitle:'Subtitle'};
+
+function $(id){ return document.getElementById(id); }
+function send(action, extra){
+  var p = extra || {};
+  p.action = action;
+  tab.send(p);
+}
+function el(tag, cls, text){
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = String(text);
+  return e;
+}
+function clear(node){ node.textContent = ''; }
+function note(t){ $('note').textContent = t || ''; }
+function pct(v){ return Math.max(0, Math.min(100, v)) + '%'; }
+
+function addSpans(parent, spans){
+  if (!spans) return;
+  for (var i = 0; i < spans.length; i++){
+    var s = spans[i];
+    var n = el('span', '', s.t);
+    if (s.c) n.style.color = s.c;
+    if (s.b) n.style.fontWeight = 'bold';
+    if (s.i) n.style.fontStyle = 'italic';
+    if (s.u || s.s) n.style.textDecoration = (s.u ? 'underline ' : '') + (s.s ? 'line-through' : '');
+    parent.appendChild(n);
+  }
+}
+
+/* ---------- ikon (diselaraskan dengan cara kerja EMI) ---------- */
+function hue(name){
+  var h = 0;
+  for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return h;
+}
+function abbr(name){
+  var parts = String(name).split('_');
+  var a = parts[0].charAt(0).toUpperCase();
+  var b = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() : parts[0].charAt(1);
+  return a + (b || '');
+}
+function ends(s, suf){ return s.length >= suf.length && s.substring(s.length - suf.length) === suf; }
+function starts(s, pre){ return s.length >= pre.length && s.substring(0, pre.length) === pre; }
+function cut(s, suf){ return s.substring(0, s.length - suf.length); }
+
+var FLAT_ITEM_HINTS = {
+  torch:1, soul_torch:1, redstone_torch:1, copper_torch:1,
+  lantern:1, soul_lantern:1, copper_lantern:1,
+  ladder:1, lever:1, tripwire_hook:1, rail:1, powered_rail:1, detector_rail:1, activator_rail:1,
+  iron_bars:1, cobweb:1, dandelion:1, poppy:1, blue_orchid:1, allium:1, azure_bluet:1,
+  red_tulip:1, orange_tulip:1, white_tulip:1, pink_tulip:1, oxeye_daisy:1, cornflower:1,
+  lily_of_the_valley:1, wither_rose:1, torchflower:1, pitcher_plant:1, sun_flower:1, sunflower:1,
+  lilac:1, rose_bush:1, peony:1, tall_grass:1, short_grass:1, fern:1, large_fern:1, dead_bush:1,
+  sugar_cane:1, bamboo:1, vine:1, lily_pad:1, seagrass:1, kelp:1,
+  crimson_fungus:1, warped_fungus:1, crimson_roots:1, warped_roots:1, nether_sprouts:1,
+  red_mushroom:1, brown_mushroom:1, repeater:1, comparator:1, hopper:1, cauldron:1, brewing_stand:1,
+  flower_pot:1, armor_stand:1, item_frame:1, glow_item_frame:1, painting:1, bell:1, chain:1, iron_chain:1,
+  campfire:1, soul_campfire:1, cake:1, pointed_dripstone:1, amethyst_cluster:1,
+  small_amethyst_bud:1, medium_amethyst_bud:1, large_amethyst_bud:1,
+  heavy_core:1, vault:1, trial_spawner:1, spawner:1
+};
+
+function preferItemSpriteFirst(name){
+  if (FLAT_ITEM_HINTS[name]) return true;
+  var itemSuffixes = [
+    '_door', '_sign', '_hanging_sign', '_candle', '_sapling', '_banner', '_rail', '_bed',
+    '_pane', '_bars', '_sword', '_pickaxe', '_axe', '_shovel', '_hoe',
+    '_helmet', '_chestplate', '_leggings', '_boots', '_ingot', '_nugget', '_dust', '_dye',
+    '_bucket', '_boat', '_chest_boat', '_raft', '_minecart', '_spawn_egg', '_sherd',
+    '_template', '_trim', '_arrow', '_potion', '_book', '_apple', '_stew', '_soup',
+    '_seeds', '_berries', '_coral', '_fan', '_carpet'
+  ];
+  for (var i = 0; i < itemSuffixes.length; i++){
+    if (ends(name, itemSuffixes[i])) return true;
+  }
+  if (name === 'potion' || name === 'splash_potion' || name === 'lingering_potion' || name === 'tipped_arrow') return true;
+  if (name === 'shield' || name === 'trident' || name === 'bow' || name === 'crossbow' || name === 'mace') return true;
+  if (name === 'chest' || name === 'trapped_chest' || name === 'ender_chest' || name === 'decorated_pot') return true;
+  if (ends(name, '_shulker_box') || name === 'shulker_box') return true;
+  return false;
+}
+
+function normalizeBaseName(name){
+  var out = [];
+  function add(n){ if (n && out.indexOf(n) < 0) out.push(n); }
+  add(name);
+  if (starts(name, 'waxed_')) add(name.substring(6));
+  if (starts(name, 'infested_')) add(name.substring(9));
+  if (name === 'chipped_anvil' || name === 'damaged_anvil') add('anvil');
+  return out;
+}
+
+function rawTextureNames(name){
+  var out = [];
+  function add(n){ if (n && out.indexOf(n) < 0) out.push(n); }
+  var bases = normalizeBaseName(name);
+  for (var b = 0; b < bases.length; b++){
+    var cur = bases[b];
+    add(cur);
+    if (cur === 'chest' || cur === 'trapped_chest' || cur === 'ender_chest') {
+      add(cur + '_front');
+    } else if (cur === 'piston' || cur === 'sticky_piston') {
+      add(cur + '_top');
+    } else if (cur === 'furnace' || cur === 'blast_furnace' || cur === 'smoker' || cur === 'crafting_table') {
+      add(cur + '_front');
+    } else if (cur === 'compass' || cur === 'recovery_compass' || cur === 'clock') {
+      add(cur + '_00');
+    } else if (cur === 'glass_pane') {
+      add('glass');
+    }
+    var rules = [
+      ['_stained_glass_pane', ['_stained_glass']],
+      ['_stairs', ['_planks', '', '_block', 's', '_bricks']],
+      ['_slab', ['_planks', '', '_block', 's', '_bricks']],
+      ['_wall', ['', '_block', 's', '_bricks']],
+      ['_fence_gate', ['_planks']],
+      ['_fence', ['_planks', '']],
+      ['_button', ['_planks', '']],
+      ['_pressure_plate', ['_planks', '', '_block']],
+      ['_carpet', ['_wool', '']],
+      ['_wood', ['_log']],
+      ['_hyphae', ['_stem']]
+    ];
+    for (var i = 0; i < rules.length; i++){
+      if (ends(cur, rules[i][0])){
+        var base = cut(cur, rules[i][0]);
+        for (var j = 0; j < rules[i][1].length; j++) add(base + rules[i][1][j]);
+      }
+    }
+  }
+  var first = out.slice();
+  for (var k = 0; k < first.length; k++){
+    add(first[k] + '_front');
+    add(first[k] + '_side');
+    add(first[k] + '_top');
+  }
+  return out;
+}
+
+function buildCandidateUrls(name){
+  var urls = [];
+  function pushUrl(u){ if (u && urls.indexOf(u) < 0) urls.push(u); }
+
+  var tpls = iconTpl.slice();
+  var preferItem = preferItemSpriteFirst(name);
+  // Urutkan template agar item 2D cek /item/ & icon.png dulu, sedangkan blok 3D cek render.png?angle=iso dulu
+  tpls.sort(function(a, b){
+    var score = function(t){
+      var isApiBlock = t.indexOf('/blocks/') >= 0 || t.indexOf('/render/block/') >= 0;
+      var isApiItem = t.indexOf('/items/') >= 0 || t.indexOf('/render/item/') >= 0;
+      var isRawItem = t.indexOf('/textures/item/') >= 0;
+      var isRawBlock = t.indexOf('/textures/block/') >= 0;
+      if (preferItem){
+        if (isApiItem) return 0;
+        if (isRawItem) return 1;
+        if (isApiBlock) return 2;
+        if (isRawBlock) return 3;
+      } else {
+        if (isApiBlock) return 0;
+        if (isApiItem) return 1;
+        if (isRawBlock) return 2;
+        if (isRawItem) return 3;
+      }
+      return 4;
+    };
+    return score(a) - score(b);
+  });
+
+  var baseNames = normalizeBaseName(name);
+  var rawNames = rawTextureNames(name);
+
+  for (var i = 0; i < tpls.length; i++){
+    var tpl = tpls[i];
+    var isApi = tpl.indexOf('blocksitems.com') >= 0 || tpl.indexOf('blockrender.dev') >= 0;
+    var list = isApi ? baseNames : rawNames;
+    for (var j = 0; j < list.length; j++){
+      pushUrl(tpl.split('{name}').join(list[j]));
+    }
+  }
+  return urls;
+}
+
+/* ---------- 3D Isometric Player Head (sama persis dengan EMI server.ts) ---------- */
+function renderHead3DDataUrl(img){
+  var w = img.naturalWidth || img.width;
+  var h = img.naturalHeight || img.height;
+  if (!w || !h || w < 64 || h < 32) return '';
+
+  var srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  var sctx = srcCanvas.getContext('2d');
+  if (!sctx) return '';
+  sctx.drawImage(img, 0, 0);
+
+  var skinData;
+  try {
+    skinData = sctx.getImageData(0, 0, w, h).data;
+  } catch (e) {
+    return '';
+  }
+
+  var size = 64;
+  var outCanvas = document.createElement('canvas');
+  outCanvas.width = size;
+  outCanvas.height = size;
+  var octx = outCanvas.getContext('2d');
+  if (!octx) return '';
+
+  var outImg = octx.createImageData(size, size);
+  var out = outImg.data;
+  var texScale = w / 64;
+
+  function blendPixel(idx, sr, sg, sb, sa){
+    if (sa <= 0) return;
+    var da = out[idx + 3] / 255;
+    var sAlpha = sa / 255;
+    var outA = sAlpha + da * (1 - sAlpha);
+    if (outA <= 0) return;
+    out[idx] = Math.round((sr * sAlpha + out[idx] * da * (1 - sAlpha)) / outA);
+    out[idx + 1] = Math.round((sg * sAlpha + out[idx + 1] * da * (1 - sAlpha)) / outA);
+    out[idx + 2] = Math.round((sb * sAlpha + out[idx + 2] * da * (1 - sAlpha)) / outA);
+    out[idx + 3] = Math.round(outA * 255);
+  }
+
+  function drawFace(srcOx, srcOy, p00, p10, p01, shade){
+    var ax = p10[0] - p00[0], ay = p10[1] - p00[1];
+    var bx = p01[0] - p00[0], by = p01[1] - p00[1];
+    var det = ax * by - ay * bx;
+    if (Math.abs(det) < 1e-6) return;
+
+    var p11 = [p10[0] + bx, p10[1] + by];
+    var minX = Math.max(0, Math.floor(Math.min(p00[0], p10[0], p01[0], p11[0])));
+    var maxX = Math.min(size - 1, Math.ceil(Math.max(p00[0], p10[0], p01[0], p11[0])));
+    var minY = Math.max(0, Math.floor(Math.min(p00[1], p10[1], p01[1], p11[1])));
+    var maxY = Math.min(size - 1, Math.ceil(Math.max(p00[1], p10[1], p01[1], p11[1])));
+
+    var faceTexW = Math.round(8 * texScale);
+    var faceTexOx = Math.round(srcOx * texScale);
+    var faceTexOy = Math.round(srcOy * texScale);
+
+    for (var py = minY; py <= maxY; py++){
+      for (var px = minX; px <= maxX; px++){
+        var dx = px + 0.5 - p00[0];
+        var dy = py + 0.5 - p00[1];
+        var u = (dx * by - dy * bx) / det;
+        var v = (ax * dy - ay * dx) / det;
+        if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+
+        var tx = Math.min(faceTexW - 1, Math.max(0, Math.floor(u * faceTexW)));
+        var ty = Math.min(faceTexW - 1, Math.max(0, Math.floor(v * faceTexW)));
+        var sx = faceTexOx + tx;
+        var sy = faceTexOy + ty;
+        if (sx >= w || sy >= h) continue;
+
+        var sIdx = (sy * w + sx) * 4;
+        var sa = skinData[sIdx + 3];
+        if (sa === 0) continue;
+
+        var sr = Math.min(255, Math.round(skinData[sIdx] * shade));
+        var sg = Math.min(255, Math.round(skinData[sIdx + 1] * shade));
+        var sb = Math.min(255, Math.round(skinData[sIdx + 2] * shade));
+        blendPixel((py * size + px) * 4, sr, sg, sb, sa);
+      }
+    }
+  }
+
+  function renderCube(scale, topUv, sideLeftUv, frontRightUv){
+    var cx = 32, cy = 32;
+    var W = 23 * scale, H = 11.5 * scale, D = 26 * scale;
+    var topY = cy - H - D * 0.5;
+    var cTop = [cx, topY];
+    var cLeft = [cx - W, topY + H];
+    var cRight = [cx + W, topY + H];
+    var cCenter = [cx, topY + 2 * H];
+    var bLeft = [cx - W, topY + H + D];
+    var bCenter = [cx, topY + 2 * H + D];
+
+    drawFace(topUv[0], topUv[1], cLeft, cTop, cCenter, 1.0);
+    drawFace(sideLeftUv[0], sideLeftUv[1], cLeft, cCenter, bLeft, 0.78);
+    drawFace(frontRightUv[0], frontRightUv[1], cCenter, cRight, bCenter, 0.94);
+  }
+
+  renderCube(1.0, [8, 0], [0, 8], [8, 8]);
+
+  var hatFaces = [[40, 0], [32, 8], [40, 8]];
+  var hatHasPixels = false;
+  var hatAllSolidBlack = true;
+  for (var f = 0; f < hatFaces.length; f++){
+    var ox = hatFaces[f][0], oy = hatFaces[f][1];
+    for (var dy = 0; dy < 8; dy++){
+      for (var dx = 0; dx < 8; dx++){
+        var sx = Math.min(w - 1, Math.round((ox + dx) * texScale));
+        var sy = Math.min(h - 1, Math.round((oy + dy) * texScale));
+        var idx = (sy * w + sx) * 4;
+        var a = skinData[idx + 3];
+        if (a > 0) hatHasPixels = true;
+        if (a !== 255 || skinData[idx] !== 0 || skinData[idx + 1] !== 0 || skinData[idx + 2] !== 0){
+          hatAllSolidBlack = false;
+        }
+      }
+    }
+  }
+  if (hatHasPixels && !hatAllSolidBlack){
+    renderCube(1.08, [40, 0], [32, 8], [40, 8]);
+  }
+
+  octx.putImageData(outImg, 0, 0);
+  try {
+    return outCanvas.toDataURL('image/png');
+  } catch (e) {
+    return '';
+  }
+}
+
+function drawHead3DCanvasFallback(img, host, ph){
+  var w = img.naturalWidth || img.width;
+  var h = img.naturalHeight || img.height;
+  if (!w || !h || w < 64 || h < 32) return;
+  var canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  canvas.style.position = 'absolute';
+  canvas.style.left = '0';
+  canvas.style.top = '0';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.imageRendering = 'pixelated';
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.imageSmoothingEnabled = false;
+  var texScale = w / 64;
+  var sw = 8 * texScale;
+
+  function face(sx, sy, p00, p10, p01){
+    ctx.setTransform(
+      (p10[0] - p00[0]) / 8, (p10[1] - p00[1]) / 8,
+      (p01[0] - p00[0]) / 8, (p01[1] - p00[1]) / 8,
+      p00[0], p00[1]
+    );
+    ctx.drawImage(img, sx * texScale, sy * texScale, sw, sw, 0, 0, 8, 8);
+  }
+  function cube(scale, topUv, sideLeftUv, frontRightUv){
+    var cx = 32, cy = 32, W = 23 * scale, H = 11.5 * scale, D = 26 * scale;
+    var topY = cy - H - D * 0.5;
+    face(topUv[0], topUv[1], [cx - W, topY + H], [cx, topY], [cx, topY + 2 * H]);
+    face(sideLeftUv[0], sideLeftUv[1], [cx - W, topY + H], [cx, topY + 2 * H], [cx - W, topY + H + D]);
+    face(frontRightUv[0], frontRightUv[1], [cx, topY + 2 * H], [cx + W, topY + H], [cx, topY + 2 * H + D]);
+  }
+  cube(1.0, [8, 0], [0, 8], [8, 8]);
+  cube(1.08, [40, 0], [32, 8], [40, 8]);
+  ph.style.display = 'none';
+  host.appendChild(canvas);
+}
+
+/* ---------- Komposit Potion & Tipped Arrow (seperti EMI server.ts) ---------- */
+function renderTintedPotion(name, hexColor, done){
+  var isArrow = name === 'tipped_arrow';
+  var overlayName = isArrow ? 'tipped_arrow_head' : 'potion_overlay';
+  var baseName = isArrow ? 'tipped_arrow_base' : name;
+  var ovImg = new Image();
+  var baseImg = new Image();
+  ovImg.crossOrigin = 'anonymous';
+  baseImg.crossOrigin = 'anonymous';
+  var loaded = 0;
+  var failed = false;
+
+  function onReady(){
+    if (failed) return;
+    loaded++;
+    if (loaded < 2) return;
+    try {
+      var w = baseImg.naturalWidth || baseImg.width;
+      var h = baseImg.naturalHeight || baseImg.height;
+      if (!w || !h) { done(''); return; }
+      var c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      var ctx = c.getContext('2d');
+      ctx.drawImage(ovImg, 0, 0, w, h);
+      var ovData = ctx.getImageData(0, 0, w, h);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(baseImg, 0, 0, w, h);
+      var baseData = ctx.getImageData(0, 0, w, h);
+
+      var val = parseInt(String(hexColor).replace('#', ''), 16) || 0x385dc6;
+      var tr = (val >> 16) & 255, tg = (val >> 8) & 255, tb = val & 255;
+      var out = ctx.createImageData(w, h);
+      var dst = out.data;
+
+      function blend(idx, sr, sg, sb, sa){
+        if (sa <= 0) return;
+        var da = dst[idx + 3] / 255;
+        var sA = sa / 255;
+        var outA = sA + da * (1 - sA);
+        if (outA <= 0) return;
+        dst[idx] = Math.round((sr * sA + dst[idx] * da * (1 - sA)) / outA);
+        dst[idx + 1] = Math.round((sg * sA + dst[idx + 1] * da * (1 - sA)) / outA);
+        dst[idx + 2] = Math.round((sb * sA + dst[idx + 2] * da * (1 - sA)) / outA);
+        dst[idx + 3] = Math.round(outA * 255);
+      }
+
+      var order = isArrow ? ['base', 'overlay'] : ['overlay', 'base'];
+      for (var l = 0; l < order.length; l++){
+        var layer = order[l];
+        for (var i = 0; i < w * h * 4; i += 4){
+          if (layer === 'overlay'){
+            var a = ovData.data[i + 3];
+            if (a === 0) continue;
+            blend(
+              i,
+              Math.round((ovData.data[i] * tr) / 255),
+              Math.round((ovData.data[i + 1] * tg) / 255),
+              Math.round((ovData.data[i + 2] * tb) / 255),
+              a
+            );
+          } else {
+            blend(i, baseData.data[i], baseData.data[i + 1], baseData.data[i + 2], baseData.data[i + 3]);
+          }
+        }
+      }
+      ctx.putImageData(out, 0, 0);
+      done(c.toDataURL('image/png'));
+    } catch (e) {
+      done('');
+    }
+  }
+  function onErr(){ if (!failed){ failed = true; done(''); } }
+  ovImg.onload = onReady; ovImg.onerror = onErr;
+  baseImg.onload = onReady; baseImg.onerror = onErr;
+  ovImg.src = MC_ASSET_ITEM_BASE + overlayName + '.png';
+  baseImg.src = MC_ASSET_ITEM_BASE + baseName + '.png';
+}
+
+function resolveIcon(name, hash, pot, done){
+  var cacheKey = hash ? ('hash:' + hash) : (pot ? ('pot:' + name + ':' + pot) : ('name:' + name));
+  if (iconCache[cacheKey] !== undefined){ done(iconCache[cacheKey]); return; }
+  if (iconPending[cacheKey]){ iconPending[cacheKey].push(done); return; }
+  iconPending[cacheKey] = [done];
+
+  function finish(url, isBuiltin){
+    iconCache[cacheKey] = url;
+    if (url && isBuiltin) iconStat.builtin++;
+    else if (url) iconStat.ok++;
+    else { iconStat.fail++; if (iconFailed.indexOf(name) < 0) iconFailed.push(name); }
+    var cbs = iconPending[cacheKey];
+    delete iconPending[cacheKey];
+    for (var i = 0; i < cbs.length; i++) cbs[i](url);
+    showIconStat();
+  }
+
+  if (hash) {
+    // Player head: mengikuti cara kerja EMI (Mojang textures.minecraft.net -> render kubus 3D di canvas, tanpa API head lain)
+    var skinUrl = 'https://textures.minecraft.net/texture/' + hash;
+    var headImg = new Image();
+    headImg.crossOrigin = 'anonymous';
+    headImg.onload = function(){
+      var dataUrl = renderHead3DDataUrl(headImg);
+      finish(dataUrl || skinUrl, true);
+    };
+    headImg.onerror = function(){
+      var rawImg = new Image();
+      rawImg.onload = function(){ finish(skinUrl, true); };
+      rawImg.onerror = function(){ finish('', false); };
+      rawImg.src = skinUrl;
+    };
+    headImg.src = skinUrl;
+    return;
+  }
+
+  function tryNormal(){
+    if (!iconTpl.length){ finish('', false); return; }
+    var urls = buildCandidateUrls(name);
+    var k = 0;
+    function tryNext(){
+      if (k >= urls.length){ finish('', false); return; }
+      var probe = document.createElement('img');
+      probe.onload = function(){ finish(urls[k], false); };
+      probe.onerror = function(){ k++; tryNext(); };
+      probe.src = urls[k];
+    }
+    tryNext();
+  }
+
+  if (pot) {
+    renderTintedPotion(name, pot, function(dataUrl){
+      if (dataUrl) finish(dataUrl, true);
+      else tryNormal();
+    });
+    return;
+  }
+
+  tryNormal();
+}
+
+function makeIcon(name, hash, pot, host, isEnchanted){
+  if (isEnchanted) host.className += ' enchanted';
+  var ph = el('div', 'ph', abbr(name));
+  ph.style.background = 'hsl(' + hue(name) + ',45%,38%)';
+  host.appendChild(ph);
+  if (!cfg.icons || (!hash && !pot && !iconTpl.length)) return;
+
+  resolveIcon(name, hash, pot, function(url){
+    if (!url) return;
+    if (url.indexOf('textures.minecraft.net/texture/') >= 0){
+      var fbImg = new Image();
+      fbImg.onload = function(){ drawHead3DCanvasFallback(fbImg, host, ph); };
+      fbImg.src = url;
+      return;
+    }
+    var img = el('img');
+    img.style.display = 'none';
+    img.onload = function(){ img.style.display = ''; ph.style.display = 'none'; };
+    img.src = url;
+    host.appendChild(img);
+  });
+}
+
+function resetIcons(){
+  iconCache = {};
+  iconPending = {};
+  iconFailed = [];
+  iconStat = {ok:0, fail:0, builtin:0};
+  showIconStat();
+}
+function showIconStat(){
+  var box = $('iconStat');
+  var fb = $('iconFail');
+  if (!cfg.icons){ box.textContent = ''; fb.textContent = ''; return; }
+  box.textContent = 'Ikon: ' + iconStat.ok + ' internet, ' + iconStat.builtin + ' render (head/potion), ' + iconStat.fail + ' gagal.';
+  fb.textContent = iconFailed.length ? 'Gagal memuat: ' + iconFailed.slice(0, 10).join(', ') + (iconFailed.length > 10 ? ' ...' : '') : '';
+}
+
+/* ---------- chips ---------- */
+function renderChips(){
+  var box = $('chips');
+  clear(box);
+  for (var i = 0; i < CHIPS.length; i++){
+    (function(key, label){
+      var c = el('div', 'chip' + (cfg[key] ? ' on' : ''), label);
+      c.onclick = function(){ send('toggle', {kind:key}); };
+      box.appendChild(c);
+    })(CHIPS[i][0], CHIPS[i][1]);
+  }
+  $('secStatus').className = 'box' + (cfg.status ? '' : ' hidden');
+  $('secEffects').className = 'box' + (cfg.effects && effectsList.length ? '' : ' hidden');
+  $('secBoss').className = 'box' + (cfg.boss && (window.__lastBossCount || 0) > 0 ? '' : ' hidden');
+  $('secInv').className = 'box' + (cfg.inv ? '' : ' hidden');
+  $('secDetail').className = 'box' + (cfg.inv && sel >= 0 ? '' : ' hidden');
+  $('secFeed').className = 'box' + ((cfg.bar || cfg.title || cfg.subtitle) ? '' : ' hidden');
+}
+
+/* ---------- status ---------- */
+function renderStatus(s){
+  $('infoLine').textContent = s.info || '';
+  $('hpFill').style.width = pct((s.hp || 0) / 20 * 100);
+  $('hpTxt').textContent = (s.hp == null ? '-' : Number(s.hp).toFixed(1)) + ' / 20';
+  $('foodFill').style.width = pct((s.food || 0) / 20 * 100);
+  $('foodTxt').textContent = (s.food == null ? '-' : s.food) + ' / 20  sat ' + (s.sat == null ? '-' : Number(s.sat).toFixed(1));
+  $('xpFill').style.width = pct((s.xp ? s.xp.progress : 0) * 100);
+  $('xpTxt').textContent = 'Lv ' + (s.xp ? s.xp.level : 0) + '  (' + (s.xp ? Math.round(s.xp.progress * 100) : 0) + '%)';
+  effectsList = s.effects || [];
+  effectsAt = Date.now();
+  var yawTxt = (s.yaw == null ? '-' : Number(s.yaw).toFixed(0) + '°');
+  var pitchTxt = (s.pitch == null ? '-' : Number(s.pitch).toFixed(0) + '°');
+  var snk = !!s.crouch;
+  if ($('ctrlMeta')) $('ctrlMeta').textContent = 'Yaw ' + yawTxt + ' · Pitch ' + pitchTxt + (snk ? ' · Sneak' : '');
+  if ($('btnSneak')) {
+    $('btnSneak').textContent = 'Sneak: ' + (snk ? 'Aktif' : 'Mati');
+    $('btnSneak').className = 'ctrl-btn' + (snk ? ' on' : '');
+  }
+  renderEffects();
+  renderBoss(s.boss || []);
+}
+function fmtTime(ms){
+  if (ms == null) return '';
+  var t = Math.max(0, Math.round(ms / 1000));
+  var m = Math.floor(t / 60);
+  var r = t % 60;
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+function renderEffects(){
+  var box = $('effects');
+  clear(box);
+  $('secEffects').className = 'box' + (cfg.effects && effectsList.length ? '' : ' hidden');
+  if (!effectsList.length){ return; }
+  var spent = Date.now() - effectsAt;
+  for (var i = 0; i < effectsList.length; i++){
+    var e = effectsList[i];
+    var left = e.ms == null ? null : e.ms - spent;
+    box.appendChild(el('span', 'pill', e.name + (left == null ? '' : '  ' + fmtTime(left))));
+  }
+}
+function renderBoss(list){
+  window.__lastBossCount = (list && list.length) ? list.length : 0;
+  var box = $('boss');
+  clear(box);
+  $('secBoss').className = 'box' + (cfg.boss && window.__lastBossCount > 0 ? '' : ' hidden');
+  if (!list.length){ return; }
+  for (var i = 0; i < list.length; i++){
+    var b = list[i];
+    var title = el('div', '');
+    addSpans(title, b.title);
+    box.appendChild(title);
+    var bar = el('div', 'bar');
+    var fill = el('div', 'fill');
+    fill.style.width = pct((b.hp || 0) * 100);
+    fill.style.background = b.color || '#a45bd6';
+    bar.appendChild(fill);
+    box.appendChild(bar);
+  }
+}
+
+/* ---------- teks dari server ---------- */
+function fmtTs(item){
+  if (item.time) return item.time;
+  if (!item.ts) return '';
+  var d = new Date(item.ts);
+  var pad = function(n){ return n < 10 ? '0' + n : String(n); };
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+function renderFeed(){
+  var box = $('feed');
+  clear(box);
+  var order = ['bar', 'title', 'subtitle'];
+  var anyShown = false;
+  for (var i = 0; i < order.length; i++){
+    var key = order[i];
+    if (!cfg[key]) continue;
+    var ch = feedData ? feedData[key] : null;
+    var hasCur = ch && ch.cur && ch.cur.length;
+    var hasHist = ch && ch.hist && ch.hist.length;
+    if (!hasCur && !hasHist) continue;
+    anyShown = true;
+    box.appendChild(el('div', 'feedname', FEED_NAMES[key]));
+    var cur = el('div', 'cur');
+    if (hasCur) addSpans(cur, ch.cur);
+    else cur.appendChild(el('span', 'small', '(kosong)'));
+    box.appendChild(cur);
+    if (hasHist){
+      var det = document.createElement('details');
+      det.style.marginTop = '3px';
+      var sum = el('summary', 'small', 'Riwayat (' + ch.hist.length + ')');
+      sum.style.cursor = 'pointer';
+      det.appendChild(sum);
+      var hist = el('div', 'hist');
+      for (var j = 0; j < ch.hist.length; j++){
+        var row = el('div', '');
+        var ts = fmtTs(ch.hist[j]);
+        if (ts) row.appendChild(el('span', 'small', '[' + ts + '] '));
+        addSpans(row, ch.hist[j].spans);
+        hist.appendChild(row);
+      }
+      det.appendChild(hist);
+      box.appendChild(det);
+    }
+  }
+  $('secFeed').className = 'box' + ((cfg.bar || cfg.title || cfg.subtitle) && anyShown ? '' : ' hidden');
+}
+/* ---------- inventory ---------- */
+function layoutFor(s){
+  var L = {w:176, h:166, slots:[], model:null, arrow:null, title:''};
+  var r, c, i;
+  if (!s.gui){
+    var hints = ['H', 'C', 'L', 'B'];
+    for (i = 0; i < 4; i++) L.slots.push({i:5 + i, x:8, y:8 + 18 * i, hint:hints[i]});
+    L.slots.push({i:45, x:77, y:62, hint:'O'});
+    L.slots.push({i:1, x:98, y:18});
+    L.slots.push({i:2, x:116, y:18});
+    L.slots.push({i:3, x:98, y:36});
+    L.slots.push({i:4, x:116, y:36});
+    L.slots.push({i:0, x:154, y:28});
+    L.model = {x:26, y:8, w:49, h:70};
+    L.arrow = {x:134, y:28, w:18, h:18};
+    for (r = 0; r < 3; r++) for (c = 0; c < 9; c++) L.slots.push({i:9 + r * 9 + c, x:8 + 18 * c, y:84 + 18 * r});
+    for (c = 0; c < 9; c++) L.slots.push({i:36 + c, x:8 + 18 * c, y:142});
+    L.title = 'Inventory pemain';
+  } else {
+    var n = s.inv;
+    var rows = Math.max(1, Math.ceil(n / 9));
+    for (i = 0; i < n; i++) L.slots.push({i:i, x:8 + 18 * (i % 9), y:18 + 18 * Math.floor(i / 9)});
+    var invY = 18 + rows * 18 + 14;
+    var hotY = invY + 58;
+    for (r = 0; r < 3; r++) for (c = 0; c < 9; c++) L.slots.push({i:s.inv + r * 9 + c, x:8 + 18 * c, y:invY + 18 * r});
+    for (c = 0; c < 9; c++) L.slots.push({i:s.hot + c, x:8 + 18 * c, y:hotY});
+    L.h = hotY + 24;
+    L.title = 'Menu server: ' + (s.title || '(tanpa judul)');
+  }
+  return L;
+}
+function skinUrls(){
+  var out = [];
+  for (var i = 0; i < skinTpl.length; i++) out.push(skinTpl[i].split('{name}').join(botName));
+  return out;
+}
+function buildFigure(host){
+  var fig = el('div', 'fig');
+  var parts = [[30, 0, 40, 22], [25, 24, 50, 36], [5, 24, 18, 36], [77, 24, 18, 36], [25, 62, 24, 36], [51, 62, 24, 36]];
+  for (var i = 0; i < parts.length; i++){
+    var d = el('div', '');
+    d.style.left = parts[i][0] + '%'; d.style.top = parts[i][1] + '%';
+    d.style.width = parts[i][2] + '%'; d.style.height = parts[i][3] + '%';
+    fig.appendChild(d);
+  }
+  host.appendChild(fig);
+}
+function buildModel(host){
+  buildFigure(host);
+  if (!cfg.skin) return;
+  var urls = skinUrls();
+  if (!urls.length) return;
+  var img = el('img');
+  img.style.display = 'none';
+  var k = 0;
+  function next(){
+    if (k >= urls.length) return;
+    img.onload = function(){ img.style.display = ''; var f = host.firstChild; if (f) f.style.display = 'none'; };
+    img.onerror = function(){ k++; next(); };
+    img.src = urls[k];
+  }
+  host.appendChild(img);
+  next();
+}
+function drawSlot(box, L, d){
+  var item = snap.slots[d.i] || null;
+  var e = el('div', 'slot');
+  e.style.left = pct(d.x / L.w * 100); e.style.top = pct(d.y / L.h * 100);
+  e.style.width = pct(18 / L.w * 100); e.style.height = pct(18 / L.h * 100);
+  var isHeld = !snap.gui && d.i === 36 + snap.held || (snap.gui && d.i === snap.hot + snap.held);
+  if (isHeld) e.className += ' held';
+  if (d.i === sel) e.className += ' sel';
+  if (item){
+    var ico = el('div', 'ico');
+    makeIcon(item.n, item.hash, item.pot, ico, item.e);
+    e.appendChild(ico);
+    if (item.c > 1) e.appendChild(el('span', 'cnt', item.c));
+    if (item.d && item.d[0] > 0){
+      var dur = el('div', 'dur'); var f = el('div', '');
+      var ratio = 1 - item.d[0] / item.d[1];
+      f.style.width = pct(ratio * 100);
+      f.style.background = ratio > 0.5 ? '#4cd964' : (ratio > 0.2 ? '#ffd60a' : '#e5493a');
+      dur.appendChild(f); e.appendChild(dur);
+    }
+  } else if (d.hint){
+    e.appendChild(el('span', 'hint', d.hint));
+  }
+  e.onclick = function(){ tapSlot(d.i); };
+  slotEls[d.i] = e;
+  box.appendChild(e);
+}
+function renderInv(){
+  if (!snap) return;
+  var box = $('invBox');
+  clear(box);
+  slotEls = {};
+  var L = layoutFor(snap);
+  $('invTitle').textContent = L.title;
+  $('btnCloseMenu').className = snap.gui ? 'danger' : 'danger hidden';
+  box.style.paddingTop = pct(L.h / L.w * 100);
+  if (L.model){
+    var m = el('div', 'model');
+    m.style.left = pct(L.model.x / L.w * 100); m.style.top = pct(L.model.y / L.h * 100);
+    m.style.width = pct(L.model.w / L.w * 100); m.style.height = pct(L.model.h / L.h * 100);
+    buildModel(m); box.appendChild(m);
+  }
+  if (L.arrow){
+    var a = el('div', 'arrow', '>');
+    a.style.left = pct(L.arrow.x / L.w * 100); a.style.top = pct(L.arrow.y / L.h * 100);
+    a.style.width = pct(L.arrow.w / L.w * 100); a.style.height = pct(L.arrow.h / L.h * 100);
+    box.appendChild(a);
+  }
+  for (var i = 0; i < L.slots.length; i++) drawSlot(box, L, L.slots[i]);
+  renderHotStrip();
+  renderCursor();
+}
+function renderCursor(){
+  var box = $('cursor');
+  clear(box);
+  if (!snap || !snap.cursor){ box.appendChild(el('span', 'small', 'Kursor kosong')); return; }
+  var mini = el('div', 'miniicon'); var mw = el('div', 'ico');
+  mini.appendChild(mw); makeIcon(snap.cursor.n, snap.cursor.hash, snap.cursor.pot, mw, snap.cursor.e);
+  box.appendChild(mini);
+  box.appendChild(el('span', '', 'Kursor memegang: ' + (snap.cursor.t || snap.cursor.n) + ' x' + snap.cursor.c));
+}
+var DBL_LABEL = {left:'klik kiri', right:'klik kanan', middle:'klik tengah', shift:'pindah cepat (shift)', off:'nonaktif'};
+function showHint(){
+  $('hint').textContent = 'Ketuk 1x = lihat detail. Ketuk 2x = ' + (DBL_LABEL[dblAction] || dblAction) + '.';
+}
+function tapSlot(i){
+  var now = Date.now();
+  if (dblAction !== 'off' && lastTap.i === i && now - lastTap.t < 400){
+    lastTap.i = -1; send('click', {slot:i, kind:dblAction}); return;
+  }
+  lastTap.i = i; lastTap.t = now; pick(i);
+}
+function pick(i){
+  sel = i;
+  for (var k in slotEls) slotEls[k].className = slotEls[k].className.split(' sel').join('');
+  if (slotEls[i]) slotEls[i].className += ' sel';
+  $('secDetail').className = 'box' + (cfg.inv && sel >= 0 ? '' : ' hidden');
+  send('detail', {slot:i});
+}
+var ROMAN_MAP = ['','I','II','III','IV','V','VI','VII','VIII','IX','X'];
+var SINGLE_LVL_ENCH = {
+  mending:1, silk_touch:1, infinity:1, flame:1, aqua_affinity:1,
+  channeling:1, multishot:1, binding_curse:1, vanishing_curse:1
+};
+function fmtEnchLevel(id, lvl){
+  if (lvl === 1 && SINGLE_LVL_ENCH[id]) return '';
+  if (lvl >= 1 && lvl <= 10) return ' ' + ROMAN_MAP[lvl];
+  return ' ' + lvl;
+}
+function rarityColor(it){
+  if (it.rarity === 'epic') return '#ff55ff';
+  if (it.rarity === 'rare') return '#55ffff';
+  if (it.rarity === 'uncommon') return '#ffff55';
+  if (it.e) return '#55ffff';
+  return '#ffffff';
+}
+function renderDetail(d){
+  var icon = $('dIcon'); clear(icon);
+  var name = $('dName'); clear(name);
+  var enchBox = $('dEnch'); clear(enchBox);
+  var lore = $('dLore'); clear(lore);
+  var attrsBox = $('dAttrs'); clear(attrsBox);
+  var tech = $('dTech'); clear(tech);
+  $('dRaw').textContent = '';
+  if (!d || !d.item){
+    $('dTip').className = 'mctip-outer hidden';
+    $('dMeta').textContent = d ? ('Slot ' + d.slot + ' kosong') : 'Pilih sebuah slot untuk melihat tooltip';
+    renderButtons(d ? d.slot : -1, null);
+    return;
+  }
+  var it = d.item;
+  var iw = el('div', 'ico'); icon.appendChild(iw); makeIcon(it.id, it.hash, it.pot, iw, it.e);
+  $('dMeta').textContent = 'Slot ' + d.slot + '  ·  Jumlah: ' + it.count;
+  $('dTip').className = 'mctip-outer';
+
+  name.style.color = rarityColor(it);
+  if (it.title && it.title.length) addSpans(name, it.title);
+  else name.textContent = it.label || it.id;
+
+  if (it.ench && it.ench.length){
+    for (var i = 0; i < it.ench.length; i++){
+      var en = it.ench[i];
+      var eid = String(en.id || '');
+      var isCurse = eid.indexOf('curse') >= 0;
+      var line = (en.name || eid) + fmtEnchLevel(eid, en.lvl || 1);
+      enchBox.appendChild(el('div', 'mc-ench' + (isCurse ? ' curse' : ''), line));
+    }
+  }
+  if (it.unbreakable){
+    enchBox.appendChild(el('div', 'mc-unbreak', 'Unbreakable'));
+  }
+
+  var lines = it.lore || [];
+  lore.style.display = lines.length ? '' : 'none';
+  for (var j = 0; j < lines.length; j++){
+    var row = el('div', '');
+    addSpans(row, lines[j]);
+    if (!row.firstChild) row.appendChild(el('span', '', ' '));
+    lore.appendChild(row);
+  }
+
+  var attrs = it.attrs || [];
+  attrsBox.style.display = attrs.length ? '' : 'none';
+  if (attrs.length){
+    var lastSlot = '';
+    for (var a = 0; a < attrs.length; a++){
+      var at = attrs[a];
+      var hdr = at.slot || 'When Equipped:';
+      if (hdr !== lastSlot){
+        attrsBox.appendChild(el('div', 'mc-attr-hdr', hdr));
+        lastSlot = hdr;
+      }
+      if (at.spans && at.spans.length){
+        var srow = el('div', 'mc-attr-line');
+        addSpans(srow, at.spans);
+        attrsBox.appendChild(srow);
+      } else if (at.text){
+        var tone = at.tone || 'pos';
+        attrsBox.appendChild(el('div', 'mc-attr-line ' + tone, at.text));
+      }
+    }
+  }
+
+  if (it.dur){
+    tech.appendChild(el('div', 'mc-dur', 'Durability: ' + (it.dur[1] - it.dur[0]) + ' / ' + it.dur[1]));
+  }
+  tech.appendChild(el('div', 'mc-id', 'minecraft:' + it.id));
+
+  $('dRaw').textContent = it.raw || '';
+  renderButtons(d.slot, it);
+}
+function renderButtons(slot, it){
+  var box = $('btns'); clear(box);
+  var more = $('btnsMore'); clear(more);
+  if (slot < 0){
+    $('moreActs').className = 'hidden';
+    return;
+  }
+  $('moreActs').className = '';
+  function addTo(target, label, kind, cls){
+    var b = el('button', cls || '', label);
+    b.onclick = function(){ send('click', {slot:slot, kind:kind}); };
+    target.appendChild(b);
+  }
+  addTo(box, 'Klik kiri', 'left');
+  addTo(box, 'Klik kanan', 'right');
+  var hot = -1;
+  if (snap){ if (!snap.gui && slot >= 36 && slot <= 44) hot = slot - 36; if (snap.gui && slot >= snap.hot && slot <= snap.hot + 8) hot = slot - snap.hot; }
+  if (hot >= 0){
+    var b2 = el('button', '', 'Pakai item'); b2.onclick = function(){ send('use', {slot:hot}); }; box.appendChild(b2);
+    var bHit = el('button', '', 'Pukul / Hancurkan'); bHit.onclick = function(){ send('hit', {slot:hot}); }; box.appendChild(bHit);
+  }
+  addTo(more, 'Pindah cepat', 'shift', 'alt');
+  addTo(more, 'Klik tengah', 'middle', 'alt');
+  addTo(more, 'Tukar offhand', 'offhand', 'alt');
+  addTo(more, 'Buang 1', 'drop1', 'alt');
+  addTo(more, 'Buang semua', 'dropall', 'danger');
+}
+
+$('btnCloseMenu').onclick = function(){ send('close'); };
+$('clearFeed').onclick = function(){ send('clearFeed'); };
+
+$('btnCopyRaw').onclick = function() {
+  var rawText = $('dRaw').textContent;
+  if (!rawText) return;
+  if (window.Android && Android.copy) {
+    Android.copy(rawText);
+    var b0 = $('btnCopyRaw'); var o0 = b0.innerHTML;
+    b0.innerHTML = 'Tersalin!'; b0.style.color = '#7fd67f';
+    setTimeout(function(){ b0.innerHTML = o0; b0.style.color = ''; }, 1500);
+    return;
+  }
+  var doCopy = function() {
+    var btn = $('btnCopyRaw');
+    var oldHTML = btn.innerHTML;
+    btn.innerHTML = 'Tersalin!';
+    btn.style.color = '#7fd67f';
+    setTimeout(function() { btn.innerHTML = oldHTML; btn.style.color = ''; }, 2000);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(rawText).then(doCopy).catch(function() { fallbackCopy(); });
+  } else {
+    fallbackCopy();
+  }
+  function fallbackCopy() {
+    var textArea = document.createElement("textarea");
+    textArea.value = rawText;
+    textArea.style.position = "fixed";
+    textArea.style.top = "-999999px";
+    textArea.style.left = "-999999px";
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    try { document.execCommand('copy'); doCopy(); } catch (err) {}
+    textArea.remove();
+  }
+};
+
+tab.onMessage(function(m){
+  if (!m) return;
+  if (m.type === 'cfg'){
+    if (m.cfg) { for (var k in m.cfg) cfg[k] = m.cfg[k]; }
+    else if (m.icons !== undefined) { cfg.icons = m.icons !== false; }
+    var nextIcons = (m.iconSrc && m.iconSrc.length) ? m.iconSrc : DEFAULT_ICONS.slice();
+    var srcKey = JSON.stringify(nextIcons);
+    if (srcKey !== lastIconSrc){ lastIconSrc = srcKey; iconTpl = nextIcons; resetIcons(); }
+    skinTpl = m.skinSrc || skinTpl;
+    botName = m.name || botName;
+    if (m.dbl) dblAction = m.dbl;
+    showHint(); renderChips(); renderFeed(); if (snap) renderInv();
+    return;
+  }
+  if (m.type === 'inv'){ note(''); snap = m; renderInv(); return; }
+  if (m.type === 'status'){ renderStatus(m); return; }
+  if (m.type === 'feed'){ feedData = m.feed || feedData; renderFeed(); return; }
+  if (m.type === 'detail'){ renderDetail(m); return; }
+  if (m.type === 'note') note(m.text);
+});
+
+function renderHotStrip(){
+  var strip = $('hotStrip');
+  if (!strip) return;
+  clear(strip);
+  var held = (snap && snap.held != null) ? snap.held : -1;
+  for (var i = 0; i < 9; i++){
+    (function(idx){
+      var b = el('div', 'hotbtn' + (held === idx ? ' active' : ''), String(idx + 1));
+      b.onclick = function(){ send('select', {slot: idx}); };
+      strip.appendChild(b);
+    })(i);
+  }
+}
+$('btnToggleCfg').onclick = function(){
+  var p = $('cfgPanel');
+  var hidden = p.className.indexOf('hidden') >= 0;
+  p.className = hidden ? 'cfgpanel' : 'cfgpanel hidden';
+  $('btnToggleCfg').className = hidden ? 'cfgbtn open' : 'cfgbtn';
+};
+if ($('btnSneak')) $('btnSneak').onclick = function(){ send('crouch'); };
+if ($('btnLookFront')) $('btnLookFront').onclick = function(){ send('look', {kind:'keep,0'}); };
+if ($('btnLookDown')) $('btnLookDown').onclick = function(){ send('look', {kind:'keep,90'}); };
+if ($('btnLookUp')) $('btnLookUp').onclick = function(){ send('look', {kind:'keep,-90'}); };
+if ($('btnYawL45')) $('btnYawL45').onclick = function(){ send('look_step', {kind:'-45,0'}); };
+if ($('btnYawR45')) $('btnYawR45').onclick = function(){ send('look_step', {kind:'45,0'}); };
+if ($('btnYawL15')) $('btnYawL15').onclick = function(){ send('look_step', {kind:'-15,0'}); };
+if ($('btnYawR15')) $('btnYawR15').onclick = function(){ send('look_step', {kind:'15,0'}); };
+if ($('btnPitchUp')) $('btnPitchUp').onclick = function(){ send('look_step', {kind:'0,-15'}); };
+if ($('btnPitchDown')) $('btnPitchDown').onclick = function(){ send('look_step', {kind:'0,15'}); };
+$('btnCloseDetail').onclick = function(){
+  sel = -1;
+  for (var k in slotEls) slotEls[k].className = slotEls[k].className.split(' sel').join('');
+  $('secDetail').className = 'box hidden';
+};
+renderHotStrip(); renderChips(); renderEffects(); renderCursor(); showHint(); renderDetail(null);
+setInterval(renderEffects, 1000);
+send('ready');
+</script>
+</body>
+</html>
