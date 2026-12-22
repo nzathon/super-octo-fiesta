@@ -772,7 +772,7 @@ function renderChips(){
     })(CHIPS[i][0], CHIPS[i][1]);
   }
   $('secStatus').className = 'box' + (cfg.status ? '' : ' hidden');
-  $('secEffects').className = 'box' + (cfg.effects && effectsList.length ? '' : ' hidden');
+  $('secEffects').className = 'box' + (cfg.effects ? '' : ' hidden');
   $('secBoss').className = 'box' + (cfg.boss && (window.__lastBossCount || 0) > 0 ? '' : ' hidden');
   $('secInv').className = 'box' + (cfg.inv ? '' : ' hidden');
   $('secDetail').className = 'box' + (cfg.inv && sel >= 0 ? '' : ' hidden');
@@ -811,13 +811,22 @@ function fmtTime(ms){
 function renderEffects(){
   var box = $('effects');
   clear(box);
-  $('secEffects').className = 'box' + (cfg.effects && effectsList.length ? '' : ' hidden');
-  if (!effectsList.length){ return; }
+  $('secEffects').className = 'box' + (cfg.effects ? '' : ' hidden');
+  if (!effectsList.length){
+    var empty = el('div', 'small', 'Tidak ada efek aktif');
+    empty.style.color = '#64748b';
+    box.appendChild(empty);
+    return;
+  }
   var spent = Date.now() - effectsAt;
   for (var i = 0; i < effectsList.length; i++){
     var e = effectsList[i];
     var left = e.ms == null ? null : e.ms - spent;
-    box.appendChild(el('span', 'pill', e.name + (left == null ? '' : '  ' + fmtTime(left))));
+    var dur = left == null ? ' ∞' : '  ' + fmtTime(left);
+    var idTag = e.id ? ' (' + e.id + ')' : '';
+    var pill = el('span', 'pill', e.name + idTag + dur);
+    if (e.id) pill.title = 'minecraft:' + e.id;
+    box.appendChild(pill);
   }
 }
 function renderBoss(list){

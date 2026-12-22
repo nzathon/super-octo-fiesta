@@ -2,11 +2,12 @@ package com.azalea.app
 
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-data class ModSetting(val key: String, val label: String, val type: String, val def: Any?)
+data class ModSetting(val key: String, val label: String, val type: String, val def: Any?, val options: List<String> = emptyList())
 
 /** inApp = true: dijalankan oleh aplikasi (Kotlin), false: dijalankan di dalam inti Azalea (Rust). */
 data class ModDef(
@@ -164,7 +165,11 @@ object Modules {
                     o.optBoolean("enabled", false),
                     (0 until (ss?.length() ?: 0)).map { j ->
                         val s = ss!!.getJSONObject(j)
-                        ModSetting(s.getString("key"), s.optString("label"), s.optString("type", "text"), s.opt("default"))
+                        val optsArr = s.optJSONArray("options")
+                        val opts = (0 until (optsArr?.length() ?: 0)).mapNotNull { k ->
+                            optsArr!!.optString(k).trim().takeIf { it.isNotEmpty() }
+                        }
+                        ModSetting(s.getString("key"), s.optString("label"), s.optString("type", "text"), s.opt("default"), opts)
                     },
                     inApp = false,
                 )
@@ -210,6 +215,13 @@ object Modules {
             ?: get(id, key)?.toString()?.trim()?.toDoubleOrNull()
             ?: (default(id, key) as? Number)?.toDouble()
             ?: fallback
+
+    fun list(id: String, key: String): List<String> = when (val v = get(id, key)) {
+        is JSONArray -> (0 until v.length()).mapNotNull { i -> v.optString(i).trim().takeIf { it.isNotEmpty() } }
+        is List<*> -> v.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        is String -> v.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        else -> emptyList()
+    }
 
     fun str(id: String, key: String): String = when (val v = get(id, key)) {
         null -> ""

@@ -2,7 +2,10 @@ package com.azalea.app
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
 
 /** Daftar modul: ikon setelan, switch. Ketuk nama untuk deskripsi. */
 @Composable
@@ -186,6 +190,7 @@ fun ModuleDetailScreen(id: String, onClose: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingField(m: ModDef, s: ModSetting) {
     if (s.type == "boolean") {
@@ -194,6 +199,51 @@ private fun SettingField(m: ModDef, s: ModSetting) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(s.label, Modifier.weight(1f))
             Switch(checked = v, onCheckedChange = { v = it; Modules.set(m.id, s.key, it) })
+        }
+    } else if (s.type == "multi" && s.options.isNotEmpty()) {
+        val ver by Modules.version.collectAsState()
+        val epoch by Modules.importEpoch.collectAsState()
+        val selected = remember(m.id, s.key, ver, epoch) {
+            Modules.list(m.id, s.key).map { it.lowercase() }.toSet()
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(s.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                s.options.forEach { opt ->
+                    val on = selected.contains(opt.lowercase())
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (on) AzaleaPalette.EmeraldDark else AzaleaPalette.CardAlt,
+                        border = BorderStroke(1.dp, if (on) AzaleaPalette.BorderSelected else AzaleaPalette.Border),
+                        modifier = Modifier.clickable {
+                            val next = selected.toMutableSet()
+                            val key = opt.lowercase()
+                            if (next.contains(key)) next.remove(key) else next.add(key)
+                            val ordered = s.options.filter { next.contains(it.lowercase()) }
+                            Modules.set(m.id, s.key, JSONArray(ordered))
+                        },
+                    ) {
+                        Text(
+                            text = if (on) "✓ $opt" else opt,
+                            color = if (on) AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+            val selCount = s.options.count { selected.contains(it.lowercase()) }
+            val summary = if (selCount == 0) {
+                "Tidak ada yang dipilih (semua dilewati)"
+            } else {
+                "Dipilih ($selCount/${s.options.size}) · sisanya otomatis dilewati"
+            }
+            Text(summary, style = MaterialTheme.typography.labelSmall, color = AzaleaPalette.TextMuted)
         }
     } else {
         val epoch by Modules.importEpoch.collectAsState()

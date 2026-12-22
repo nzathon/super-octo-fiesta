@@ -21,7 +21,7 @@ pub mod shopscanner;
 pub struct Setting {
     pub key: &'static str,
     pub label: &'static str,
-    /// boolean | text | number | password
+    /// boolean | text | number | password | multi
     pub kind: &'static str,
     pub default: Value,
 }
@@ -91,16 +91,42 @@ pub fn default_of(module: &str, key: &str) -> Value {
     map.get(module).and_then(|e| e.get(key)).cloned().unwrap_or(Value::Null)
 }
 
+/// Daftar opsi untuk setelan bertipe `multi` (kosong untuk tipe lain).
+pub fn setting_options(module: &str, key: &str) -> &'static [&'static str] {
+    match module {
+        "autofishsneak" => autofishsneak::options_of(key),
+        _ => &[],
+    }
+}
+
 /// Skema yang dikirim ke aplikasi supaya layar Modul tergambar otomatis.
 pub fn schema() -> Value {
     let list: Vec<Value> = all()
         .into_iter()
         .map(|d| {
+            let settings_json: Vec<Value> = d
+                .settings
+                .iter()
+                .map(|s| {
+                    let mut o = json!({
+                        "key": s.key,
+                        "label": s.label,
+                        "type": s.kind,
+                        "default": s.default
+                    });
+                    let opts = setting_options(d.id, s.key);
+                    if !opts.is_empty() {
+                        o["options"] = json!(opts);
+                    }
+                    o
+                })
+                .collect();
             json!({
-                "id": d.id, "title": d.title, "desc": d.desc, "enabled": d.enabled,
-                "settings": d.settings.iter().map(|s| json!({
-                    "key": s.key, "label": s.label, "type": s.kind, "default": s.default
-                })).collect::<Vec<_>>()
+                "id": d.id,
+                "title": d.title,
+                "desc": d.desc,
+                "enabled": d.enabled,
+                "settings": settings_json
             })
         })
         .collect();

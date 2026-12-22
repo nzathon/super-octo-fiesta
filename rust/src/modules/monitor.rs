@@ -838,8 +838,9 @@ fn effects_list(bot: &Client) -> Vec<Value> {
             json!((total_ms - elapsed).max(0))
         };
         let label = format!("{} {}", title_case_words(short), roman_lvl(data.amplifier));
-        out.push(json!({ "name": label, "ms": ms }));
+        out.push(json!({ "id": short, "name": label, "ms": ms }));
     }
+    out.sort_by(|a, b| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")));
     map.retain(|k, _| active_keys.contains(k));
     out
 }

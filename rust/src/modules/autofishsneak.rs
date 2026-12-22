@@ -1,11 +1,10 @@
 // Modul Auto Fish Sneak (port dari autofish-sneak-26 / Fabric client-side):
 // Memancing berbasis action bar & title minigame:
 // - Deteksi gigitan lewat action bar ("right click now")
-// - Filter tipe ikan lewat title (keep_types -> accept klik kanan, skip_types -> cancel F / swap offhand)
-// - Minigame sneak otomatis (toggle hold/release acak) selama action bar "catch" aktif
-// - Deteksi jebakan di title/subtitle ("not sneak", "dont sneak") untuk berhenti sneak sementara
+// - Filter tipe ikan lewat 1 setelan multi-select `keep_types` (yang dipilih = diambil, sisanya = cancel F)
+// - Minigame tarik cepat: bisa pakai Sneak dan Klik Kanan sekaligus (+ hindari jebakan stop keduanya)
 // - Trik 2 pancingan: lempar pakai pancingan stat terendah, lalu pindah ke stat tertinggi di hotbar
-// - Item luck otomatis: pakai item luck dari hotbar berdasarkan efek Luck atau interval timer
+// - Item luck otomatis: pindah slot -> tunggu sinkron -> klik kanan -> cek MobEffect::Luck / timer
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -20,11 +19,11 @@ use azalea::protocol::packets::game::{
     s_swing::ServerboundSwing,
     ClientboundGamePacket,
 };
-use azalea::registry::builtin::EntityKind;
+use azalea::registry::builtin::{EntityKind, MobEffect};
 use azalea::BlockPos;
 use azalea_inventory::ItemStack;
 use regex::Regex;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::monitor::Soft;
 use super::{Def, Setting};
@@ -32,12 +31,33 @@ use crate::settings;
 
 const ID: &str = "autofishsneak";
 const NEVER: i64 = -1_000_000;
+const LUCK_SYNC_TICKS: i64 = 3;
+const LUCK_BACK_TICKS: i64 = 6;
+
+pub const FISH_TYPES: &[&str] = &[
+    "junk",
+    "bait",
+    "vanilla",
+    "common",
+    "rare",
+    "epic",
+    "legendary",
+    "divine",
+];
+
+pub fn options_of(key: &str) -> &'static [&'static str] {
+    match key {
+        "keep_types" => FISH_TYPES,
+        _ => &[],
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Cast,
     SwapWait,
     WaitBite,
+    LuckUse,
     LuckBack,
     WaitType,
     WaitCatch,
@@ -59,11 +79,13 @@ struct Inner {
     pending: Option<(i64, PendingAction)>,
     home_slot: usize,
     high_slot: Option<usize>,
+    luck_slot: Option<usize>,
     last_luck_tick: i64,
     luck_skip: bool,
     luck_fails: u32,
     sneak_down: bool,
     sneak_phase_left: i64,
+    click_cooldown: i64,
     last_title: String,
     title_tick: i64,
     bite_tick: i64,
@@ -78,13 +100,16 @@ impl Inner {
         if s == State::Minigame {
             self.sneak_down = false;
             self.sneak_phase_left = 0;
+            self.click_cooldown = 0;
         }
     }
 
     fn reset_signals(&mut self) {
         self.pending = None;
+        self.luck_slot = None;
         self.sneak_down = false;
         self.sneak_phase_left = 0;
+        self.click_cooldown = 0;
         self.title_tick = NEVER;
         self.bite_tick = NEVER;
         self.catch_tick = NEVER;
@@ -101,11 +126,13 @@ static STATE: Mutex<Inner> = Mutex::new(Inner {
     pending: None,
     home_slot: 0,
     high_slot: None,
+    luck_slot: None,
     last_luck_tick: NEVER,
     luck_skip: false,
     luck_fails: 0,
     sneak_down: false,
     sneak_phase_left: 0,
+    click_cooldown: 0,
     last_title: String::new(),
     title_tick: NEVER,
     bite_tick: NEVER,
@@ -122,9 +149,18 @@ pub fn def() -> Def {
     Def {
         id: ID,
         title: "Auto Fish Sneak",
-        desc: "Auto fish minigame berbasis action bar & title: filter tipe ikan, sneak otomatis + hindari jebakan, trik 2 pancingan (lemah->kuat), dan item luck. Jangan aktifkan bersamaan dengan Auto Fish suara.",
+        desc: "Auto fish minigame berbasis action bar & title: filter tipe ikan multi-select, tarik pakai Sneak + Klik Kanan (+ hindari jebakan), trik 2 pancingan, dan item luck. Jangan aktifkan bersamaan dengan Auto Fish suara.",
         enabled: false,
         settings: vec![
+            Setting {
+                key: "keep_types",
+                label: "Tipe ikan diambil (sisanya dilewati / cancel F)",
+                kind: "multi",
+                default: json!(["rare", "epic", "legendary", "divine"]),
+            },
+            Setting { key: "minigame_sneak", label: "Tarik minigame pakai sneak", kind: "boolean", default: json!(true) },
+            Setting { key: "minigame_right_click", label: "Tarik minigame pakai klik kanan", kind: "boolean", default: json!(true) },
+            Setting { key: "minigame_click_interval_ticks", label: "Jeda klik kanan minigame (tick, 1=50ms)", kind: "number", default: json!(2) },
             Setting { key: "timeout_seconds", label: "Timeout tahap type/catch (detik)", kind: "number", default: json!(30) },
             Setting { key: "bite_wait_max_seconds", label: "Batas tunggu gigitan (detik)", kind: "number", default: json!(180) },
             Setting { key: "minigame_max_seconds", label: "Batas durasi minigame (detik)", kind: "number", default: json!(120) },
@@ -140,9 +176,7 @@ pub fn def() -> Def {
             Setting { key: "blank_ends_catch", label: "Action bar kosong langsung akhiri minigame", kind: "boolean", default: json!(true) },
             Setting { key: "bite_text", label: "Teks action bar ikan gigit", kind: "text", default: json!("right click now") },
             Setting { key: "catch_text", label: "Teks action bar minigame aktif", kind: "text", default: json!("catch") },
-            Setting { key: "keep_types", label: "Tipe ikan diambil (pisah koma)", kind: "text", default: json!("rare, epic, legendary, divine") },
-            Setting { key: "skip_types", label: "Tipe ikan dilewati / cancel F (pisah koma)", kind: "text", default: json!("junk, bait, vanilla, common") },
-            Setting { key: "trap_phrases", label: "Frasa jebakan stop sneak (pisah koma)", kind: "text", default: json!("not sneak, dont sneak") },
+            Setting { key: "trap_phrases", label: "Frasa jebakan stop tarik (pisah koma)", kind: "text", default: json!("not sneak, dont sneak") },
             Setting { key: "rod_swap_enabled", label: "Trik 2 pancingan (lemah -> kuat)", kind: "boolean", default: json!(false) },
             Setting { key: "rod_stat", label: "Stat lore pancingan (mis. lure speed / luck)", kind: "text", default: json!("lure speed") },
             Setting { key: "rod_swap_delay_ticks", label: "Jeda pindah ke pancingan kuat (tick)", kind: "number", default: json!(6) },
@@ -216,6 +250,19 @@ fn split_words_lower(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn selected_keep_types() -> Vec<String> {
+    match settings::get(ID, "keep_types") {
+        Value::Array(arr) => arr
+            .into_iter()
+            .filter_map(|v| v.as_str().map(norm_str))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Value::String(s) => split_norm_list(&s),
+        _ => Vec::new(),
+    }
+}
+
 fn contains_any(s: &str, words: &[String]) -> bool {
     words.iter().any(|w| !w.is_empty() && s.contains(w.as_str()))
 }
@@ -280,6 +327,19 @@ fn set_sneak(bot: &Client, want: bool) {
     let _ = bot.set_crouching(want);
 }
 
+fn item_label(item: &ItemStack) -> String {
+    let Some(d) = item.as_present() else {
+        return String::new();
+    };
+    let name = super::monitor::item_name(item);
+    let label = strip_section_codes(&crate::clean(&super::monitor::extra_of(None, &name, d).label));
+    if label.trim().is_empty() {
+        name
+    } else {
+        label
+    }
+}
+
 fn lore_blob(item: &ItemStack) -> String {
     let Some(d) = item.as_present() else {
         return String::new();
@@ -339,7 +399,7 @@ fn pick_rods(bot: &Client, stat: &str) -> Option<(usize, usize)> {
     Some((low_slot, high_slot))
 }
 
-fn find_luck_slot(bot: &Client, words: &[String]) -> Option<usize> {
+fn find_luck_slot(bot: &Client, words: &[String]) -> Option<(usize, String)> {
     if words.is_empty() {
         return None;
     }
@@ -351,16 +411,39 @@ fn find_luck_slot(bot: &Client, words: &[String]) -> Option<usize> {
         }
         let blob = lore_blob(st);
         if contains_any(&blob, words) {
-            return Some(hb);
+            return Some((hb, item_label(st)));
         }
     }
     None
 }
 
+fn active_effects_summary(bot: &Client) -> String {
+    let Ok(active) = bot.component::<ActiveEffects>() else {
+        return "tidak terbaca".into();
+    };
+    if active.0.is_empty() {
+        return "kosong".into();
+    }
+    let mut list: Vec<String> = active
+        .0
+        .iter()
+        .map(|(eff, data)| {
+            let id = eff.to_string();
+            let short = id.strip_prefix("minecraft:").unwrap_or(&id);
+            format!("{short}({}t)", data.duration)
+        })
+        .collect();
+    list.sort();
+    list.join(", ")
+}
+
 fn luck_effect_duration_ticks(bot: &Client) -> Option<i32> {
     let active = bot.component::<ActiveEffects>().ok()?;
+    if let Some(data) = active.get(MobEffect::Luck) {
+        return Some(data.duration);
+    }
     for (eff, data) in &active.0 {
-        let raw_id = eff.to_string();
+        let raw_id = eff.to_string().to_lowercase();
         let short = raw_id.strip_prefix("minecraft:").unwrap_or(&raw_id);
         if short == "luck" {
             return Some(data.duration);
@@ -395,22 +478,32 @@ fn try_luck(bot: &Client, inner: &mut Inner) -> bool {
     }
     if inner.last_luck_tick > NEVER / 2 && inner.tick - inner.last_luck_tick < 200 {
         inner.luck_fails += 1;
+        let summary = active_effects_summary(bot);
         if inner.luck_fails >= 3 {
             inner.luck_skip = true;
-            crate::log("autofishsneak: efek luck tidak muncul setelah 3x dipakai, fitur luck dimatikan");
+            crate::log(format!(
+                "autofishsneak: efek luck tidak muncul setelah 3x dipakai (efek aktif: [{summary}]), fitur luck dimatikan"
+            ));
             return false;
         }
+        crate::log(format!(
+            "autofishsneak: efek luck belum terdeteksi ({}/3, efek aktif: [{summary}])",
+            inner.luck_fails
+        ));
     }
     let words = split_words_lower(&settings::get_str(ID, "luck_item_words"));
-    let Some(slot) = find_luck_slot(bot, &words) else {
+    let Some((slot, label)) = find_luck_slot(bot, &words) else {
         inner.luck_skip = true;
         crate::log("autofishsneak: item luck tidak ditemukan di hotbar, fitur luck dimatikan");
         return false;
     };
     select_slot(bot, slot);
-    use_rod(bot);
-    inner.last_luck_tick = inner.tick;
-    inner.enter(State::LuckBack);
+    inner.luck_slot = Some(slot);
+    inner.enter(State::LuckUse);
+    crate::log(format!(
+        "autofishsneak: pindah ke slot {} ({label}) untuk pakai item luck",
+        slot + 1
+    ));
     true
 }
 
@@ -513,6 +606,7 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
 
 fn do_cancel(bot: &Client, inner: &mut Inner) {
     inner.sneak_down = false;
+    inner.click_cooldown = 0;
     set_sneak(bot, false);
     swap_hands(bot);
     inner.enter(State::Cast);
@@ -540,6 +634,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 inner.pending = None;
                 inner.home_slot = held_slot(bot);
                 inner.high_slot = None;
+                inner.luck_slot = None;
                 inner.luck_skip = false;
                 inner.luck_fails = 0;
                 inner.last_luck_tick = NEVER;
@@ -548,6 +643,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
             } else if !enabled && inner.was_enabled {
                 inner.was_enabled = false;
                 inner.pending = None;
+                inner.luck_slot = None;
                 inner.sneak_down = false;
                 let home = inner.home_slot;
                 drop(inner);
@@ -582,7 +678,12 @@ pub async fn on_event(bot: &Client, event: &Event) {
             BUSY.store(
                 matches!(
                     inner.state,
-                    State::SwapWait | State::WaitType | State::WaitCatch | State::Minigame
+                    State::SwapWait
+                        | State::LuckUse
+                        | State::LuckBack
+                        | State::WaitType
+                        | State::WaitCatch
+                        | State::Minigame
                 ) || inner.pending.is_some(),
                 Ordering::SeqCst,
             );
@@ -673,8 +774,28 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         inner.enter(State::WaitBite);
                     }
                 }
+                State::LuckUse => {
+                    let Some(slot) = inner.luck_slot else {
+                        inner.enter(State::Cast);
+                        return;
+                    };
+                    if held_slot(bot) != slot {
+                        select_slot(bot, slot);
+                        inner.enter(State::LuckUse);
+                        return;
+                    }
+                    // Tunggu beberapa tick agar server benar-benar sinkron slot sebelum klik kanan.
+                    if in_state < LUCK_SYNC_TICKS {
+                        return;
+                    }
+                    use_rod(bot);
+                    inner.last_luck_tick = inner.tick;
+                    inner.luck_slot = None;
+                    inner.enter(State::LuckBack);
+                    crate::log(format!("autofishsneak: klik kanan item luck (slot {})", slot + 1));
+                }
                 State::LuckBack => {
-                    if in_state >= 4 {
+                    if in_state >= LUCK_BACK_TICKS {
                         inner.enter(State::Cast);
                     }
                 }
@@ -708,8 +829,12 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     }
                     if inner.title_tick >= inner.state_enter_tick {
                         let t = inner.last_title.clone();
-                        let keep = split_norm_list(&settings::get_str(ID, "keep_types"));
-                        let skip = split_norm_list(&settings::get_str(ID, "skip_types"));
+                        let keep = selected_keep_types();
+                        let skip: Vec<String> = FISH_TYPES
+                            .iter()
+                            .filter(|ft| !keep.iter().any(|k| k == *ft))
+                            .map(|ft| (*ft).to_string())
+                            .collect();
                         if contains_any(&t, &keep) {
                             schedule(&mut inner, PendingAction::AcceptToWaitCatch);
                         } else if contains_any(&t, &skip) {
@@ -735,6 +860,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     let active = inner.tick - inner.catch_tick <= grace;
                     if !active {
                         inner.sneak_down = false;
+                        inner.click_cooldown = 0;
                         set_sneak(bot, false);
                         inner.enter(State::Cast);
                         return;
@@ -742,23 +868,40 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     if inner.tick < inner.trap_until {
                         inner.sneak_down = false;
                         inner.sneak_phase_left = 0;
+                        inner.click_cooldown = 0;
                         set_sneak(bot, false);
                         return;
                     }
-                    inner.sneak_phase_left -= 1;
-                    if inner.sneak_phase_left <= 0 {
-                        inner.sneak_down = !inner.sneak_down;
-                        let (lo, hi) = if inner.sneak_down {
-                            let min_t = cfg_int("sneak_down_min_ticks", 1);
-                            (min_t, cfg_int("sneak_down_max_ticks", min_t))
-                        } else {
-                            let min_t = cfg_int("sneak_up_min_ticks", 1);
-                            (min_t, cfg_int("sneak_up_max_ticks", min_t))
-                        };
-                        inner.sneak_phase_left = rand_range(lo, hi);
+
+                    let use_sneak = settings::get_bool(ID, "minigame_sneak");
+                    if use_sneak {
+                        inner.sneak_phase_left -= 1;
+                        if inner.sneak_phase_left <= 0 {
+                            inner.sneak_down = !inner.sneak_down;
+                            let (lo, hi) = if inner.sneak_down {
+                                let min_t = cfg_int("sneak_down_min_ticks", 1);
+                                (min_t, cfg_int("sneak_down_max_ticks", min_t))
+                            } else {
+                                let min_t = cfg_int("sneak_up_min_ticks", 1);
+                                (min_t, cfg_int("sneak_up_max_ticks", min_t))
+                            };
+                            inner.sneak_phase_left = rand_range(lo, hi);
+                        }
+                        let down = inner.sneak_down;
+                        set_sneak(bot, down);
+                    } else if inner.sneak_down {
+                        inner.sneak_down = false;
+                        inner.sneak_phase_left = 0;
+                        set_sneak(bot, false);
                     }
-                    let down = inner.sneak_down;
-                    set_sneak(bot, down);
+
+                    if settings::get_bool(ID, "minigame_right_click") {
+                        inner.click_cooldown -= 1;
+                        if inner.click_cooldown <= 0 {
+                            use_rod(bot);
+                            inner.click_cooldown = cfg_int("minigame_click_interval_ticks", 1);
+                        }
+                    }
                 }
             }
         }
