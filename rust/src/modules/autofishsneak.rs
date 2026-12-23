@@ -91,16 +91,35 @@ struct Inner {
     bite_tick: i64,
     catch_tick: i64,
     trap_until: i64,
+    last_dbg_bar: String,
+    last_pause_reason: &'static str,
 }
 
 impl Inner {
     fn enter(&mut self, s: State) {
+        let prev = self.state;
         self.state = s;
         self.state_enter_tick = self.tick;
         if s == State::Minigame {
             self.sneak_down = false;
             self.sneak_phase_left = 0;
             self.click_cooldown = 0;
+        }
+        if prev != s {
+            dbg(format!(
+                "t={} state {:?} -> {:?} (bobber={}, bite_t={}, title_t={}, catch_t={})",
+                self.tick, prev, s, bobber_alive(), self.bite_tick, self.title_tick, self.catch_tick
+            ));
+        }
+        if s == State::WaitBite
+            && self.bite_tick > NEVER / 2
+            && self.tick - self.bite_tick <= 100
+            && self.bite_tick < self.state_enter_tick
+        {
+            dbg(format!(
+                "t={} WARN masuk WaitBite tapi ada gigitan terbaru yang tertelan! bite_t={} < enter_t={}",
+                self.tick, self.bite_tick, self.state_enter_tick
+            ));
         }
     }
 
@@ -115,6 +134,8 @@ impl Inner {
         self.catch_tick = NEVER;
         self.trap_until = NEVER;
         self.last_title.clear();
+        self.last_dbg_bar.clear();
+        self.last_pause_reason = "";
     }
 }
 
@@ -138,6 +159,8 @@ static STATE: Mutex<Inner> = Mutex::new(Inner {
     bite_tick: NEVER,
     catch_tick: NEVER,
     trap_until: NEVER,
+    last_dbg_bar: String::new(),
+    last_pause_reason: "",
 });
 
 static MY_ENTITY_ID: AtomicI32 = AtomicI32::new(0);
@@ -186,6 +209,7 @@ pub fn def() -> Def {
             Setting { key: "luck_min_remaining_seconds", label: "Pakai ulang jika sisa efek < (detik)", kind: "number", default: json!(0) },
             Setting { key: "luck_timer_mode", label: "Mode timer luck (tanpa cek efek)", kind: "boolean", default: json!(false) },
             Setting { key: "luck_refresh_seconds", label: "Interval timer luck (detik, min 5)", kind: "number", default: json!(28) },
+            Setting { key: "debug_log", label: "Log debug (state, action bar, title, aksi)", kind: "boolean", default: json!(true) },
         ],
     }
 }
@@ -193,6 +217,12 @@ pub fn def() -> Def {
 #[allow(dead_code)]
 pub fn is_busy() -> bool {
     BUSY.load(Ordering::SeqCst)
+}
+
+fn dbg(msg: impl std::fmt::Display) {
+    if settings::get_bool(ID, "debug_log") {
+        crate::log(format!("autofishsneak[dbg]: {msg}"));
+    }
 }
 
 fn rand_range(min: i64, max: i64) -> i64 {
@@ -295,6 +325,18 @@ fn has_open_menu(bot: &Client) -> bool {
 
 fn is_fishing_rod(item: &ItemStack) -> bool {
     item.is_present() && super::monitor::item_name(item) == "fishing_rod"
+}
+
+fn is_holding_rod(bot: &Client, slot: usize) -> bool {
+    super::monitor::handle_of(bot)
+        .and_then(|h| h.slots())
+        .and_then(|slots| slots.get(36 + slot).map(is_fishing_rod))
+        .unwrap_or(false)
+}
+
+fn find_any_rod_slot(bot: &Client) -> Option<usize> {
+    let slots = super::monitor::handle_of(bot)?.slots()?;
+    (0..9usize).find(|&hb| slots.get(36 + hb).map(is_fishing_rod).unwrap_or(false))
 }
 
 fn held_slot(bot: &Client) -> usize {
@@ -512,6 +554,10 @@ fn schedule(inner: &mut Inner, action: PendingAction) {
     let max_d = cfg_int("action_delay_max_ticks", min_d);
     let at = inner.tick + rand_range(min_d, max_d);
     inner.pending = Some((at, action));
+    dbg(format!(
+        "t={} schedule {:?} pada tick {} (state={:?})",
+        inner.tick, action, at, inner.state
+    ));
 }
 
 fn check_trap(inner: &mut Inner, s: &str) {
@@ -519,18 +565,31 @@ fn check_trap(inner: &mut Inner, s: &str) {
     if contains_any(s, &phrases) {
         let pause = cfg_int("trap_pause_ticks", 0);
         inner.trap_until = inner.tick + pause;
+        dbg(format!("t={} TRAP terdeteksi ({:?}) -> stop sampai t={}", inner.tick, s, inner.trap_until));
     }
 }
 
-fn handle_action_bar(inner: &mut Inner, text: &str) {
+fn handle_action_bar(inner: &mut Inner, src: &str, text: &str) {
     let s = norm_str(text);
     let bite_text = norm_str(&settings::get_str(ID, "bite_text"));
     let catch_text = norm_str(&settings::get_str(ID, "catch_text"));
     let blank_ends = settings::get_bool(ID, "blank_ends_catch");
-    if !bite_text.is_empty() && s.contains(&bite_text) {
+    let bite_hit = !bite_text.is_empty() && s.contains(&bite_text);
+    let catch_hit = !catch_text.is_empty() && s.contains(&catch_text);
+    if bite_hit {
         inner.bite_tick = inner.tick;
+        dbg(format!(
+            "t={} BITE [{src}] state={:?} bobber={} text={:?}",
+            inner.tick, inner.state, bobber_alive(), s
+        ));
+    } else if s != inner.last_dbg_bar && !s.trim().is_empty() && inner.state != State::Minigame {
+        dbg(format!(
+            "t={} bar [{src}] state={:?} bobber={} text={:?}",
+            inner.tick, inner.state, bobber_alive(), s
+        ));
     }
-    if !catch_text.is_empty() && s.contains(&catch_text) {
+    inner.last_dbg_bar = s.clone();
+    if catch_hit {
         inner.catch_tick = inner.tick;
     } else if blank_ends && s.trim().is_empty() {
         inner.catch_tick = NEVER;
@@ -559,6 +618,9 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
                 let my_id = my_entity_id(bot);
                 if my_id != 0 && p.data == my_id {
                     BOBBER_ID.store(p.id.0, Ordering::SeqCst);
+                    if settings::enabled(ID) {
+                        dbg(format!("bobber spawn id={}", p.id.0));
+                    }
                 }
             }
             return;
@@ -567,6 +629,9 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
             let bid = BOBBER_ID.load(Ordering::SeqCst);
             if bid != 0 && p.entity_ids.iter().any(|e| e.0 == bid) {
                 BOBBER_ID.store(0, Ordering::SeqCst);
+                if settings::enabled(ID) {
+                    dbg(format!("bobber remove id={bid}"));
+                }
             }
             return;
         }
@@ -583,6 +648,9 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
             let mut inner = STATE.lock().unwrap();
             inner.last_title = s.clone();
             inner.title_tick = inner.tick;
+            if !s.trim().is_empty() {
+                dbg(format!("t={} title state={:?} text={:?}", inner.tick, inner.state, s));
+            }
             check_trap(&mut inner, &s);
         }
         ClientboundGamePacket::SetSubtitleText(p) => {
@@ -593,18 +661,24 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
         ClientboundGamePacket::SetActionBarText(p) => {
             let text = p.text.to_string();
             let mut inner = STATE.lock().unwrap();
-            handle_action_bar(&mut inner, &text);
+            handle_action_bar(&mut inner, "ActionBar", &text);
         }
         ClientboundGamePacket::SystemChat(p) if p.overlay => {
             let text = p.content.to_string();
             let mut inner = STATE.lock().unwrap();
-            handle_action_bar(&mut inner, &text);
+            handle_action_bar(&mut inner, "Overlay", &text);
         }
         _ => {}
     }
 }
 
 fn do_cancel(bot: &Client, inner: &mut Inner) {
+    dbg(format!(
+        "t={} do_cancel dari {:?} (in_state={})",
+        inner.tick,
+        inner.state,
+        inner.tick - inner.state_enter_tick
+    ));
     inner.sneak_down = false;
     inner.click_cooldown = 0;
     set_sneak(bot, false);
@@ -632,14 +706,26 @@ pub async fn on_event(bot: &Client, event: &Event) {
             if enabled && !inner.was_enabled {
                 inner.was_enabled = true;
                 inner.pending = None;
-                inner.home_slot = held_slot(bot);
+                let cur = held_slot(bot);
+                let detected = if is_holding_rod(bot, cur) {
+                    cur
+                } else if let Some(s) = find_any_rod_slot(bot) {
+                    select_slot(bot, s);
+                    crate::log(format!("autofishsneak: otomatis pilih pancingan di slot {}", s + 1));
+                    s
+                } else {
+                    crate::log("autofishsneak: pancingan belum ditemukan di hotbar, menunggu...");
+                    cur
+                };
+                inner.home_slot = detected;
                 inner.high_slot = None;
                 inner.luck_slot = None;
                 inner.luck_skip = false;
                 inner.luck_fails = 0;
                 inner.last_luck_tick = NEVER;
+                inner.last_pause_reason = "";
                 inner.enter(State::Cast);
-                crate::log("autofishsneak: ON");
+                crate::log(format!("autofishsneak: ON (home slot {})", detected + 1));
             } else if !enabled && inner.was_enabled {
                 inner.was_enabled = false;
                 inner.pending = None;
@@ -661,11 +747,22 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 return;
             }
 
-            if super::relogin::is_transferring()
-                || super::shopscanner::is_busy()
-                || super::autoeat::is_busy()
-                || has_open_menu(bot)
-            {
+            let pause_reason = if super::relogin::is_transferring() {
+                "relogin"
+            } else if super::shopscanner::is_busy() {
+                "shopscanner"
+            } else if super::autoeat::is_busy() {
+                "autoeat"
+            } else if has_open_menu(bot) {
+                "menu"
+            } else {
+                ""
+            };
+            if !pause_reason.is_empty() {
+                if inner.last_pause_reason != pause_reason {
+                    inner.last_pause_reason = pause_reason;
+                    dbg(format!("t={} PAUSE karena {pause_reason} (state={:?})", inner.tick, inner.state));
+                }
                 if inner.sneak_down {
                     inner.sneak_down = false;
                     drop(inner);
@@ -673,6 +770,10 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 }
                 BUSY.store(false, Ordering::SeqCst);
                 return;
+            }
+            if !inner.last_pause_reason.is_empty() {
+                dbg(format!("t={} RESUME dari {} (state={:?})", inner.tick, inner.last_pause_reason, inner.state));
+                inner.last_pause_reason = "";
             }
 
             BUSY.store(
@@ -692,6 +793,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
             if let Some((at, action)) = inner.pending {
                 if inner.tick >= at {
                     inner.pending = None;
+                    dbg(format!("t={} exec {:?} (bobber={})", inner.tick, action, bobber_alive()));
                     match action {
                         PendingAction::ReelToWaitType => {
                             use_rod(bot);
@@ -746,13 +848,18 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         inner.enter(State::Cast);
                         return;
                     }
-                    let holding_rod = super::monitor::handle_of(bot)
-                        .and_then(|h| h.slots())
-                        .and_then(|slots| slots.get(36 + cast_slot).map(is_fishing_rod))
-                        .unwrap_or(false);
-                    if !holding_rod {
+                    if !is_holding_rod(bot, cast_slot) {
+                        if let Some(s) = find_any_rod_slot(bot) {
+                            inner.home_slot = s;
+                            select_slot(bot, s);
+                            crate::log(format!("autofishsneak: otomatis pilih pancingan di slot {}", s + 1));
+                            inner.enter(State::Cast);
+                        } else if in_state % 100 == 0 {
+                            dbg(format!("t={} tidak ada pancingan di hotbar (slot={})", inner.tick, cast_slot + 1));
+                        }
                         return;
                     }
+                    dbg(format!("t={} CAST slot={} (rods={:?})", inner.tick, cast_slot + 1, rods));
                     use_rod(bot);
                     if let Some((_, hi)) = rods {
                         inner.high_slot = Some(hi);
@@ -764,11 +871,13 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 }
                 State::SwapWait => {
                     if in_state > 40 && !bobber_alive() {
+                        dbg(format!("t={} SwapWait timeout (bobber tidak muncul)", inner.tick));
                         inner.enter(State::Cast);
                         return;
                     }
                     if bobber_alive() && in_state >= cfg_int("rod_swap_delay_ticks", 0) {
                         if let Some(hi) = inner.high_slot {
+                            dbg(format!("t={} SwapWait -> pilih rod kuat slot {}", inner.tick, hi + 1));
                             select_slot(bot, hi);
                         }
                         inner.enter(State::WaitBite);
@@ -801,10 +910,12 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 }
                 State::WaitBite => {
                     if in_state > 20 && !bobber_alive() {
+                        dbg(format!("t={} WaitBite bobber hilang (in_state={})", inner.tick, in_state));
                         inner.enter(State::Cast);
                         return;
                     }
                     if in_state > cfg_int("bite_wait_max_seconds", 10) * 20 {
+                        dbg(format!("t={} WaitBite timeout max (in_state={})", inner.tick, in_state));
                         if bobber_alive() {
                             use_rod(bot);
                         }
