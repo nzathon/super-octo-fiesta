@@ -94,6 +94,7 @@ struct Inner {
     trap_until: i64,
     last_dbg_bar: String,
     last_pause_reason: &'static str,
+    canceled_bobber_id: i32,
 }
 
 impl Inner {
@@ -138,6 +139,7 @@ impl Inner {
         self.last_title.clear();
         self.last_dbg_bar.clear();
         self.last_pause_reason = "";
+        self.canceled_bobber_id = 0;
     }
 }
 
@@ -163,6 +165,7 @@ static STATE: Mutex<Inner> = Mutex::new(Inner {
     trap_until: NEVER,
     last_dbg_bar: String::new(),
     last_pause_reason: "",
+    canceled_bobber_id: 0,
 });
 
 fn lock_state() -> MutexGuard<'static, Inner> {
@@ -310,6 +313,11 @@ fn selected_keep_types() -> Vec<String> {
 
 fn contains_any(s: &str, words: &[String]) -> bool {
     words.iter().any(|w| !w.is_empty() && s.contains(w.as_str()))
+}
+
+fn is_fail_title(s: &str) -> bool {
+    let t = s.trim();
+    t.contains("fish escaped") || t.contains("failed!") || t.contains("fishing canceled")
 }
 
 fn cfg_int(key: &str, min: i64) -> i64 {
@@ -712,9 +720,25 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
             let bid = BOBBER_ID.load(Ordering::SeqCst);
             if bid != 0 && p.entity_ids.iter().any(|e| e.0 == bid) {
                 BOBBER_ID.store(0, Ordering::SeqCst);
+                let mut dbg_logs = Vec::new();
+                {
+                    let mut inner = lock_state();
+                    if inner.canceled_bobber_id == bid {
+                        inner.canceled_bobber_id = 0;
+                    }
+                    if let Some((_, act)) = inner.pending {
+                        if matches!(act, PendingAction::ReelToWaitType | PendingAction::AcceptToWaitCatch) {
+                            inner.pending = None;
+                            inner.bite_tick = NEVER;
+                            dbg_logs.push(format!("t={} batal {:?} karena bobber remove id={bid}", inner.tick, act));
+                            inner.enter(State::Cast, &mut dbg_logs);
+                        }
+                    }
+                }
                 if settings::enabled(ID) {
                     dbg(format!("bobber remove id={bid}"));
                 }
+                flush_dbg(dbg_logs);
             }
             return;
         }
@@ -775,6 +799,8 @@ fn do_cancel(bot: &Client) {
         ));
         inner.sneak_down = false;
         inner.click_cooldown = 0;
+        inner.bite_tick = NEVER;
+        inner.canceled_bobber_id = BOBBER_ID.load(Ordering::SeqCst);
         inner.enter(State::Cast, &mut dbg_logs);
     }
     flush_dbg(dbg_logs);
@@ -802,6 +828,7 @@ struct TickSnap {
     bite_tick: i64,
     catch_tick: i64,
     trap_until: i64,
+    canceled_bobber_id: i32,
 }
 
 fn set_state(s: State) {
@@ -951,6 +978,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     bite_tick: inner.bite_tick,
                     catch_tick: inner.catch_tick,
                     trap_until: inner.trap_until,
+                    canceled_bobber_id: inner.canceled_bobber_id,
                 };
                 (rlog, s)
             };
@@ -974,21 +1002,47 @@ pub async fn on_event(bot: &Client, event: &Event) {
             // Jalankan aksi terjadwal (dengan jeda acak min..max tick)
             if let Some((at, action)) = snap.pending {
                 if tick >= at {
+                    let bobber_id = BOBBER_ID.load(Ordering::SeqCst);
+                    let bobber_now = bobber_id != 0;
                     let mut dbg_logs = Vec::new();
+                    let mut run_action = true;
                     {
                         let mut inner = lock_state();
                         inner.pending = None;
-                        dbg_logs.push(format!("t={} exec {:?} (bobber={})", inner.tick, action, bobber_alive()));
-                        match action {
-                            PendingAction::ReelToWaitType => inner.enter(State::WaitType, &mut dbg_logs),
-                            PendingAction::AcceptToWaitCatch => inner.enter(State::WaitCatch, &mut dbg_logs),
-                            PendingAction::CancelToCast => inner.enter(State::Cast, &mut dbg_logs),
+                        if matches!(action, PendingAction::ReelToWaitType | PendingAction::AcceptToWaitCatch)
+                            && !bobber_now
+                        {
+                            run_action = false;
+                            inner.bite_tick = NEVER;
+                            dbg_logs.push(format!(
+                                "t={} batal {:?} karena bobber sudah hilang",
+                                inner.tick, action
+                            ));
+                            inner.enter(State::Cast, &mut dbg_logs);
+                        } else {
+                            dbg_logs.push(format!("t={} exec {:?} (bobber={bobber_now})", inner.tick, action));
+                            match action {
+                                PendingAction::ReelToWaitType => {
+                                    inner.bite_tick = NEVER;
+                                    inner.enter(State::WaitType, &mut dbg_logs);
+                                }
+                                PendingAction::AcceptToWaitCatch => {
+                                    inner.enter(State::WaitCatch, &mut dbg_logs);
+                                }
+                                PendingAction::CancelToCast => {
+                                    inner.bite_tick = NEVER;
+                                    inner.canceled_bobber_id = bobber_id;
+                                    inner.enter(State::Cast, &mut dbg_logs);
+                                }
+                            }
                         }
                     }
                     flush_dbg(dbg_logs);
-                    match action {
-                        PendingAction::ReelToWaitType | PendingAction::AcceptToWaitCatch => use_rod(bot),
-                        PendingAction::CancelToCast => swap_hands(bot),
+                    if run_action {
+                        match action {
+                            PendingAction::ReelToWaitType | PendingAction::AcceptToWaitCatch => use_rod(bot),
+                            PendingAction::CancelToCast => swap_hands(bot),
+                        }
                     }
                 }
                 return;
@@ -1000,7 +1054,8 @@ pub async fn on_event(bot: &Client, event: &Event) {
 
             match snap.state {
                 State::Cast => {
-                    if bobber_alive() {
+                    let cur_bobber = BOBBER_ID.load(Ordering::SeqCst);
+                    if cur_bobber != 0 && cur_bobber != snap.canceled_bobber_id {
                         let want = if rod_swap {
                             snap.high_slot.unwrap_or(snap.home_slot)
                         } else {
@@ -1011,6 +1066,13 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         }
                         set_state(State::WaitBite);
                         return;
+                    }
+                    if cur_bobber != 0 && cur_bobber == snap.canceled_bobber_id {
+                        // Tunggu sebentar paket bobber remove pasca cancel (F) agar tidak salah lompat ke WaitBite.
+                        if in_state < 10 {
+                            return;
+                        }
+                        lock_state().canceled_bobber_id = 0;
                     }
                     if in_state < cfg_int("cast_delay_ticks", 0) {
                         return;
@@ -1113,10 +1175,18 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     }
                     if in_state > cfg_int("bite_wait_max_seconds", 10) * 20 {
                         dbg(format!("t={} WaitBite timeout max (in_state={})", snap.tick, in_state));
-                        if bobber_alive() {
+                        let cur_bobber = BOBBER_ID.load(Ordering::SeqCst);
+                        let mut dbg_logs = Vec::new();
+                        {
+                            let mut inner = lock_state();
+                            inner.bite_tick = NEVER;
+                            inner.canceled_bobber_id = cur_bobber;
+                            inner.enter(State::Cast, &mut dbg_logs);
+                        }
+                        if cur_bobber != 0 {
                             use_rod(bot);
                         }
-                        set_state(State::Cast);
+                        flush_dbg(dbg_logs);
                         return;
                     }
                     if settings::get_bool(ID, "luck_enabled")
@@ -1133,6 +1203,23 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     }
                 }
                 State::WaitType => {
+                    if in_state > 5 && !bobber_alive() {
+                        dbg(format!("t={} WaitType bobber hilang (in_state={in_state}) -> Cast", snap.tick));
+                        set_state(State::Cast);
+                        return;
+                    }
+                    if snap.title_tick >= snap.state_enter_tick && is_fail_title(&snap.last_title) {
+                        dbg(format!("t={} WaitType gagal/kabur ({:?}) -> Cast", snap.tick, snap.last_title));
+                        let mut dbg_logs = Vec::new();
+                        {
+                            let mut inner = lock_state();
+                            inner.bite_tick = NEVER;
+                            inner.canceled_bobber_id = BOBBER_ID.load(Ordering::SeqCst);
+                            inner.enter(State::Cast, &mut dbg_logs);
+                        }
+                        flush_dbg(dbg_logs);
+                        return;
+                    }
                     if in_state > timeout_ticks {
                         do_cancel(bot);
                         return;
@@ -1154,6 +1241,23 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     }
                 }
                 State::WaitCatch => {
+                    if in_state > 5 && !bobber_alive() {
+                        dbg(format!("t={} WaitCatch bobber hilang (in_state={in_state}) -> Cast", snap.tick));
+                        set_state(State::Cast);
+                        return;
+                    }
+                    if snap.title_tick >= snap.state_enter_tick && is_fail_title(&snap.last_title) {
+                        dbg(format!("t={} WaitCatch gagal/kabur ({:?}) -> Cast", snap.tick, snap.last_title));
+                        let mut dbg_logs = Vec::new();
+                        {
+                            let mut inner = lock_state();
+                            inner.bite_tick = NEVER;
+                            inner.canceled_bobber_id = BOBBER_ID.load(Ordering::SeqCst);
+                            inner.enter(State::Cast, &mut dbg_logs);
+                        }
+                        flush_dbg(dbg_logs);
+                        return;
+                    }
                     if in_state > timeout_ticks {
                         do_cancel(bot);
                         return;
@@ -1175,6 +1279,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                             let mut inner = lock_state();
                             inner.sneak_down = false;
                             inner.click_cooldown = 0;
+                            inner.bite_tick = NEVER;
                             inner.enter(State::Cast, &mut dbg_logs);
                         }
                         set_sneak(bot, false);
