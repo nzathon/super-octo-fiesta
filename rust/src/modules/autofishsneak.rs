@@ -84,6 +84,8 @@ struct Inner {
     last_luck_tick: i64,
     luck_skip: bool,
     luck_fails: u32,
+    luck_retry_tick: i64,
+    luck_missing_logged: bool,
     sneak_down: bool,
     sneak_phase_left: i64,
     click_cooldown: i64,
@@ -126,9 +128,18 @@ impl Inner {
         }
     }
 
+    fn reset_luck(&mut self) {
+        self.luck_slot = None;
+        self.luck_skip = false;
+        self.luck_fails = 0;
+        self.last_luck_tick = NEVER;
+        self.luck_retry_tick = NEVER;
+        self.luck_missing_logged = false;
+    }
+
     fn reset_signals(&mut self) {
         self.pending = None;
-        self.luck_slot = None;
+        self.reset_luck();
         self.sneak_down = false;
         self.sneak_phase_left = 0;
         self.click_cooldown = 0;
@@ -155,6 +166,8 @@ static STATE: Mutex<Inner> = Mutex::new(Inner {
     last_luck_tick: NEVER,
     luck_skip: false,
     luck_fails: 0,
+    luck_retry_tick: NEVER,
+    luck_missing_logged: false,
     sneak_down: false,
     sneak_phase_left: 0,
     click_cooldown: 0,
@@ -529,8 +542,16 @@ fn luck_effect_duration_ticks(bot: &Client) -> Option<i32> {
 }
 
 /// Evaluasi dan jalankan persiapan item luck tanpa memegang mutex `STATE` saat memanggil API `bot`/`settings`/`crate::log`.
-fn try_luck(bot: &Client, tick: i64, last_luck_tick: i64, luck_skip: bool, mut luck_fails: u32) -> bool {
-    if !settings::get_bool(ID, "luck_enabled") || luck_skip {
+fn try_luck(
+    bot: &Client,
+    tick: i64,
+    last_luck_tick: i64,
+    luck_skip: bool,
+    mut luck_fails: u32,
+    luck_retry_tick: i64,
+    luck_missing_logged: bool,
+) -> bool {
+    if !settings::get_bool(ID, "luck_enabled") || luck_skip || tick < luck_retry_tick {
         return false;
     }
     if tick - last_luck_tick < 40 {
@@ -586,18 +607,24 @@ fn try_luck(bot: &Client, tick: i64, last_luck_tick: i64, luck_skip: bool, mut l
     let Some((slot, label)) = find_luck_slot(bot, &words) else {
         let mut inner = lock_state();
         inner.luck_fails = luck_fails;
-        inner.luck_skip = true;
+        inner.luck_retry_tick = tick + 200;
+        let should_log = !inner.luck_missing_logged;
+        inner.luck_missing_logged = true;
         drop(inner);
         for msg in info_logs {
             crate::log(msg);
         }
-        crate::log("autofishsneak: item luck tidak ditemukan di hotbar, fitur luck dimatikan");
+        if should_log && !luck_missing_logged {
+            crate::log("autofishsneak: item luck belum ditemukan di hotbar, akan dicek ulang otomatis");
+        }
         return false;
     };
 
     {
         let mut inner = lock_state();
         inner.luck_fails = luck_fails;
+        inner.luck_retry_tick = NEVER;
+        inner.luck_missing_logged = false;
         inner.luck_slot = Some(slot);
         inner.enter(State::LuckUse, &mut dbg_logs);
     }
@@ -820,6 +847,8 @@ struct TickSnap {
     last_luck_tick: i64,
     luck_skip: bool,
     luck_fails: u32,
+    luck_retry_tick: i64,
+    luck_missing_logged: bool,
     sneak_down: bool,
     sneak_phase_left: i64,
     click_cooldown: i64,
@@ -883,10 +912,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     inner.pending = None;
                     inner.home_slot = detected;
                     inner.high_slot = None;
-                    inner.luck_slot = None;
-                    inner.luck_skip = false;
-                    inner.luck_fails = 0;
-                    inner.last_luck_tick = NEVER;
+                    inner.reset_luck();
                     inner.last_pause_reason = "";
                     inner.enter(State::Cast, &mut dbg_logs);
                 }
@@ -970,6 +996,8 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     last_luck_tick: inner.last_luck_tick,
                     luck_skip: inner.luck_skip,
                     luck_fails: inner.luck_fails,
+                    luck_retry_tick: inner.luck_retry_tick,
+                    luck_missing_logged: inner.luck_missing_logged,
                     sneak_down: inner.sneak_down,
                     sneak_phase_left: inner.sneak_phase_left,
                     click_cooldown: inner.click_cooldown,
@@ -1077,9 +1105,6 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     if in_state < cfg_int("cast_delay_ticks", 0) {
                         return;
                     }
-                    if try_luck(bot, snap.tick, snap.last_luck_tick, snap.luck_skip, snap.luck_fails) {
-                        return;
-                    }
 
                     let rods = if rod_swap {
                         pick_rods(bot, &settings::get_str(ID, "rod_stat"))
@@ -1087,11 +1112,6 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         None
                     };
                     let cast_slot = rods.map(|(lo, _)| lo).unwrap_or(snap.home_slot);
-                    if held_slot(bot) != cast_slot {
-                        select_slot(bot, cast_slot);
-                        set_state(State::Cast);
-                        return;
-                    }
                     if !is_holding_rod(bot, cast_slot) {
                         if let Some(s) = find_any_rod_slot(bot) {
                             let mut dbg_logs = Vec::new();
@@ -1106,6 +1126,22 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         } else if in_state % 100 == 0 {
                             dbg(format!("t={} tidak ada pancingan di hotbar (slot={})", snap.tick, cast_slot + 1));
                         }
+                        return;
+                    }
+                    if try_luck(
+                        bot,
+                        snap.tick,
+                        snap.last_luck_tick,
+                        snap.luck_skip,
+                        snap.luck_fails,
+                        snap.luck_retry_tick,
+                        snap.luck_missing_logged,
+                    ) {
+                        return;
+                    }
+                    if held_slot(bot) != cast_slot {
+                        select_slot(bot, cast_slot);
+                        set_state(State::Cast);
                         return;
                     }
                     dbg(format!("t={} CAST slot={} (rods={:?})", snap.tick, cast_slot + 1, rods));
@@ -1192,7 +1228,7 @@ pub async fn on_event(bot: &Client, event: &Event) {
                     if settings::get_bool(ID, "luck_enabled")
                         && settings::get_bool(ID, "luck_while_waiting")
                         && snap.bite_tick < snap.state_enter_tick
-                        && try_luck(bot, snap.tick, snap.last_luck_tick, snap.luck_skip, snap.luck_fails)
+                        && try_luck(bot, snap.tick, snap.last_luck_tick, snap.luck_skip, snap.luck_fails, snap.luck_retry_tick, snap.luck_missing_logged)
                     {
                         return;
                     }
