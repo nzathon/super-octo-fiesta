@@ -62,8 +62,8 @@ internal fun ScrollToBottomButton(
 }
 
 @Composable
-fun LogBox(modifier: Modifier = Modifier) {
-    val logs by Core.logs.collectAsState()
+fun LogBox(modifier: Modifier = Modifier, session: BotSession? = null) {
+    val logs by (session?.logs ?: Core.logs).collectAsState()
     val ctx = LocalContext.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -110,7 +110,7 @@ fun LogBox(modifier: Modifier = Modifier) {
                     Icon(AzaleaIcons.Search, contentDescription = "Cari log", modifier = Modifier.size(17.dp), tint = if (searchOpen) AzaleaPalette.Emerald else AzaleaPalette.TextMuted)
                 }
                 TextButton(
-                    onClick = { Core.clearLogs(); copied = false },
+                    onClick = { if (session != null) session.clearLogs() else Core.clearLogs(); copied = false },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) { Text("Bersihkan", fontSize = 12.sp) }
                 TextButton(

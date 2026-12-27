@@ -232,4 +232,19 @@ object AzaleaIcons {
             }
         }
     }
+
+    val Sessions: ImageVector by lazy {
+        vec("Sessions") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Front stacked card + back layers
+                moveTo(4f, 6f); lineTo(16f, 6f); lineTo(16f, 16f); lineTo(4f, 16f); close()
+                moveTo(8f, 19f); lineTo(19f, 19f); lineTo(19f, 9f)
+            }
+        }
+    }
 }

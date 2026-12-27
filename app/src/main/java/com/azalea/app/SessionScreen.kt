@@ -1,6 +1,7 @@
 package com.azalea.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -51,28 +57,29 @@ internal fun formatDuration(ms: Long): String {
 
 @Composable
 fun SessionScreen(
-    title: String,
-    subtitle: String,
-    serverKey: String = "",
-    canReconnect: Boolean,
-    onReconnect: () -> Unit,
+    session: BotSession,
+    onSelectSession: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    val status by Core.status.collectAsState()
-    val onlineSince by Core.onlineSinceMs.collectAsState()
+    val title = session.server.name.ifBlank { "Sesi" }
+    val subtitle = session.account.username
+    val serverKey = session.serverKey
+    val status by session.status.collectAsState()
+    val onlineSince by session.onlineSinceMs.collectAsState()
+    val allSessions by Core.sessions.collectAsState()
     val dynTabs by Modules.tabs.collectAsState()
     val modVer by Modules.version.collectAsState()
     val mods by Modules.list.collectAsState()
     val pack by CorePack.state.collectAsState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var sessionView by rememberSaveable { mutableStateOf("tabs") } // tabs | modul | log
-    var tabKey by rememberSaveable { mutableStateOf("chat") }
-    var chatText by rememberSaveable { mutableStateOf("") }
-    var moduleDetail by remember { mutableStateOf<String?>(null) }
-    val visitedWebKeys = remember { mutableStateMapOf<String, Boolean>() }
-
+    var sessionView by rememberSaveable(session.id) { mutableStateOf("tabs") } // tabs | modul | log
+    var tabKey by rememberSaveable(session.id) { mutableStateOf("chat") }
+    var chatText by rememberSaveable(session.id) { mutableStateOf("") }
+    var moduleDetail by remember(session.id) { mutableStateOf<String?>(null) }
+    val visitedWebKeys = remember(session.id) { mutableStateMapOf<String, Boolean>() }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
     LaunchedEffect(status, onlineSince) {
         if (status == "online" && onlineSince != null) {
             while (true) {
@@ -96,105 +103,159 @@ fun SessionScreen(
         }
     }
     val selectedIdx = tabKeys.indexOfFirst { it.first == tabKey }.let { if (it >= 0) it else 0 }
-    val activeKey = tabKeys[selectedIdx].first
+    val activeKey = tabKeys.getOrNull(selectedIdx)?.first ?: "chat"
 
-    LaunchedEffect(status) {
-        if (status != "online") visitedWebKeys.clear()
-    }
-    LaunchedEffect(sessionView, activeKey, status) {
-        if (status == "online" && sessionView == "tabs" && (activeKey == "inv" || activeKey.startsWith("web:"))) {
-            visitedWebKeys[activeKey] = true
+    LaunchedEffect(sessionView, activeKey, status, session.id) {
+        if (status == "online" && sessionView == "tabs") {
+            if (activeKey == "inv" || activeKey.startsWith("web:")) {
+                visitedWebKeys[activeKey] = true
+            }
         }
     }
+    LaunchedEffect(status, session.id) {
+        if (status != "online") visitedWebKeys.clear()
+    }
 
-    BackHandler(enabled = drawerState.isOpen || sessionView != "tabs") {
+    BackHandler {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             sessionView == "modul" && moduleDetail != null -> moduleDetail = null
-            else -> sessionView = "tabs"
+            sessionView != "tabs" -> sessionView = "tabs"
+            else -> onBack()
         }
     }
 
     val uptimeStr = if (status == "online" && onlineSince != null) {
         " · ${formatDuration(nowMs - onlineSince!!)}"
-    } else ""
-
-    val onWebTab = status == "online" && sessionView == "tabs" &&
-        (activeKey == "inv" || activeKey.startsWith("web:"))
+    } else {
+        ""
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = drawerState.isOpen || drawerState.isAnimationRunning || !onWebTab,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = AzaleaPalette.Surface) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        statusLabel(status) + (if (subtitle.isNotBlank()) " · $subtitle" else "") + uptimeStr,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status == "online") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        pack.detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AzaleaPalette.TextMuted,
-                    )
-                }
-                HorizontalDivider(color = AzaleaPalette.Border)
-                Spacer(Modifier.height(8.dp))
-                NavigationDrawerItem(
-                    label = { Text("Tab Sesi") },
-                    selected = sessionView == "tabs",
-                    onClick = {
-                        sessionView = "tabs"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Modul & Core") },
-                    selected = sessionView == "modul",
-                    onClick = {
-                        sessionView = "modul"
-                        moduleDetail = null
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Log") },
-                    selected = sessionView == "log",
-                    onClick = {
-                        sessionView = "log"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = AzaleaPalette.Border)
-                Spacer(Modifier.height(8.dp))
-                NavigationDrawerItem(
-                    label = { Text("Beranda (Akun / Server)") },
-                    selected = false,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        onBack()
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                if (status != "offline") {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            statusLabel(status) + (if (subtitle.isNotBlank()) " · $subtitle" else "") + uptimeStr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status == "online") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            pack.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AzaleaPalette.TextMuted,
+                        )
+                    }
+                    HorizontalDivider(color = AzaleaPalette.Border)
+                    Spacer(Modifier.height(8.dp))
                     NavigationDrawerItem(
-                        label = { Text("Putus Koneksi", color = AzaleaPalette.Danger) },
+                        label = { Text("Tab Sesi") },
+                        selected = sessionView == "tabs",
+                        onClick = {
+                            sessionView = "tabs"
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Modul & Core") },
+                        selected = sessionView == "modul",
+                        onClick = {
+                            sessionView = "modul"
+                            moduleDetail = null
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Log") },
+                        selected = sessionView == "log",
+                        onClick = {
+                            sessionView = "log"
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                    if (allSessions.size > 1) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = AzaleaPalette.Border)
+                        Text(
+                            "Sesi Lain (${allSessions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AzaleaPalette.TextMuted,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
+                        for (other in allSessions) {
+                            val ost by other.status.collectAsState()
+                            val dotColor = when (ost) {
+                                "online" -> AzaleaPalette.Emerald
+                                "connecting", "reconnecting" -> AzaleaPalette.BorderSelected
+                                else -> AzaleaPalette.TextMuted
+                            }
+                            NavigationDrawerItem(
+                                label = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                other.server.name,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "${other.account.username} · ${statusLabel(ost)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (ost == "online") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                },
+                                selected = other.id == session.id,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    if (other.id != session.id) onSelectSession(other.id)
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = AzaleaPalette.Border)
+                    Spacer(Modifier.height(8.dp))
+                    NavigationDrawerItem(
+                        label = { Text("Beranda (Akun / Server / Sesi)") },
                         selected = false,
                         onClick = {
                             scope.launch { drawerState.close() }
-                            Core.disconnect()
                             onBack()
                         },
                         modifier = Modifier.padding(horizontal = 12.dp),
                     )
+                    if (status != "offline" || session.isWanted()) {
+                        NavigationDrawerItem(
+                            label = { Text("Putus Sesi Ini", color = AzaleaPalette.Danger) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                session.disconnect()
+                                onBack()
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                    }
                 }
             }
         },
@@ -226,10 +287,10 @@ fun SessionScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (status != "offline") {
-                    OutlinedButton(onClick = { Core.disconnect(); onBack() }) { Text("Putus") }
+                if (status != "offline" || session.isWanted()) {
+                    OutlinedButton(onClick = { session.disconnect(); onBack() }) { Text("Putus") }
                 } else {
-                    OutlinedButton(onClick = onReconnect, enabled = canReconnect) { Text("Konek") }
+                    OutlinedButton(onClick = { session.connect() }) { Text("Konek") }
                 }
             }
             if (sessionView == "tabs") {
@@ -238,8 +299,8 @@ fun SessionScreen(
                     edgePadding = 8.dp,
                     containerColor = AzaleaPalette.Surface,
                 ) {
-                    tabKeys.forEach { (key, label) ->
-                        Tab(selected = activeKey == key, onClick = { tabKey = key }, text = { Text(label) })
+                    tabKeys.forEach { (k, label) ->
+                        Tab(selected = activeKey == k, onClick = { tabKey = k }, text = { Text(label) })
                     }
                 }
             }
@@ -250,22 +311,30 @@ fun SessionScreen(
                         if (d != null) ModuleDetailScreen(d, onClose = { moduleDetail = null })
                         else ModulesPage(onSettings = { moduleDetail = it })
                     }
-                    "log" -> LogBox(Modifier.fillMaxSize().padding(8.dp))
+                    "log" -> key(session.id) {
+                        LogBox(Modifier.fillMaxSize().padding(8.dp), session = session)
+                    }
                     else -> {
                         when {
-                            activeKey == "chat" -> ChatTab(
-                                online = status == "online",
-                                serverKey = serverKey,
-                                text = chatText,
-                                onTextChange = { chatText = it },
-                            )
-                            activeKey == "players" -> PlayersTab(
-                                serverKey = serverKey,
-                                onChatAction = { prefill ->
-                                    chatText = prefill
-                                    tabKey = "chat"
-                                },
-                            )
+                            activeKey == "chat" -> key(session.id) {
+                                ChatTab(
+                                    session = session,
+                                    online = status == "online",
+                                    serverKey = serverKey,
+                                    text = chatText,
+                                    onTextChange = { chatText = it },
+                                )
+                            }
+                            activeKey == "players" -> key(session.id) {
+                                PlayersTab(
+                                    session = session,
+                                    serverKey = serverKey,
+                                    onChatAction = { prefill ->
+                                        chatText = prefill
+                                        tabKey = "chat"
+                                    },
+                                )
+                            }
                             status != "online" -> Text(
                                 "Konek ke server dulu.",
                                 Modifier.padding(16.dp),
@@ -275,17 +344,21 @@ fun SessionScreen(
                     }
                 }
                 if (status == "online" && showMonitor && visitedWebKeys["inv"] == true) {
-                    InventoryTab(
-                        online = true,
-                        visible = (sessionView == "tabs" && activeKey == "inv"),
-                    )
+                    key(session.id, "inv") {
+                        InventoryTab(
+                            session = session,
+                            online = true,
+                            visible = (sessionView == "tabs" && activeKey == "inv"),
+                        )
+                    }
                 }
                 if (status == "online") {
                     for (wt in visibleDynTabs) {
                         val wk = "web:${wt.id}"
                         if (visitedWebKeys[wk] == true) {
-                            key(wt.id) {
+                            key(session.id, wt.id) {
                                 DynamicWebTab(
+                                    session = session,
                                     tab = wt,
                                     online = true,
                                     visible = (sessionView == "tabs" && activeKey == wk),

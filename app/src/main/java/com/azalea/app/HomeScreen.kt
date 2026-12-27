@@ -20,9 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,21 +76,24 @@ fun HomeScreen(
     onDeleteAccount: (String) -> Unit,
     onConnect: (Server, Account) -> Unit,
     onEditServer: (Server?) -> Unit,
-    onOpenSession: () -> Unit,
+    onOpenSession: (String) -> Unit,
     onModuleSettings: (String) -> Unit,
 ) {
     val info by Core.info.collectAsState()
     val bad by Core.infoBad.collectAsState()
     val status by Core.status.collectAsState()
-    val onlineSince by Core.onlineSinceMs.collectAsState()
+    val sessions by Core.sessions.collectAsState()
+    val summary by Core.activeSummary.collectAsState()
+    val activeCount = summary.first
+    val onlineCount = summary.second
     val mcVer by Modules.mcVersion.collectAsState()
     val mcProto by Modules.mcProtocol.collectAsState()
     var showLog by remember { mutableStateOf(false) }
     var needAccount by remember { mutableStateOf(false) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(status, onlineSince) {
-        if (status == "online" && onlineSince != null) {
+    LaunchedEffect(onlineCount) {
+        if (onlineCount > 0) {
             while (true) {
                 nowMs = System.currentTimeMillis()
                 delay(1000L)
@@ -111,46 +117,63 @@ fun HomeScreen(
             }
             TextButton(onClick = { showLog = true }) { Text("Log") }
         }
-        if (status != "offline") {
-            val activeConn = Core.current()
-            val uptime = if (status == "online" && onlineSince != null) " · ${formatDuration(nowMs - onlineSince!!)}" else ""
+        if (activeCount > 0 && tab != 2) {
+            val single = if (activeCount == 1) sessions.firstOrNull { it.isActive() } else null
+            val singleStatus = if (single != null) single.status.collectAsState().value else status
+            val singleSince = if (single != null) single.onlineSinceMs.collectAsState().value else null
+            val uptime = if (single != null && singleStatus == "online" && singleSince != null) {
+                " · ${formatDuration(nowMs - singleSince)}"
+            } else {
+                ""
+            }
+            val bannerTitle = single?.server?.name ?: "$activeCount sesi aktif"
+            val bannerSub = if (single != null) {
+                statusLabel(singleStatus) + " · " + single.account.username + uptime
+            } else {
+                "$onlineCount online dari $activeCount sesi"
+            }
             Surface(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = AzaleaPalette.CardAlt,
-                border = BorderStroke(1.dp, if (status == "online") AzaleaPalette.Emerald else AzaleaPalette.Border),
+                border = BorderStroke(1.dp, if (onlineCount > 0) AzaleaPalette.Emerald else AzaleaPalette.Border),
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            activeConn?.first?.name ?: "Sedang terhubung",
+                            bannerTitle,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            statusLabel(status) +
-                                (activeConn?.second?.username?.let { " · $it" } ?: "") +
-                                uptime,
+                            bannerSub,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (status == "online") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                            color = if (onlineCount > 0) AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = { Core.disconnect() },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        border = BorderStroke(1.dp, AzaleaPalette.Border),
-                    ) {
-                        Text("Putus", color = AzaleaPalette.Danger, fontSize = 12.sp)
+                    if (single != null) {
+                        OutlinedButton(
+                            onClick = { single.disconnect() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            border = BorderStroke(1.dp, AzaleaPalette.Border),
+                        ) {
+                            Text("Putus", color = AzaleaPalette.Danger, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            onClick = { onOpenSession(single.id) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        ) { Text("Buka", fontSize = 12.sp) }
+                    } else {
+                        Button(
+                            onClick = { onTab(2) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        ) { Text("Lihat Sesi", fontSize = 12.sp) }
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Button(
-                        onClick = onOpenSession,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    ) { Text("Buka", fontSize = 12.sp) }
                 }
             }
         }
@@ -165,7 +188,13 @@ fun HomeScreen(
                     },
                     onEdit = onEditServer,
                 )
-                2 -> ModulesPage(onModuleSettings)
+                2 -> SessionsPage(
+                    sessions = sessions,
+                    nowMs = nowMs,
+                    onOpen = onOpenSession,
+                    onGoServers = { onTab(1) },
+                )
+                3 -> ModulesPage(onModuleSettings)
                 else -> SettingsPage()
             }
         }
@@ -174,25 +203,44 @@ fun HomeScreen(
                 selected = tab == 0,
                 onClick = { onTab(0) },
                 icon = { Icon(AzaleaIcons.Account, contentDescription = "Akun", modifier = Modifier.size(22.dp)) },
-                label = { Text("Akun") },
+                label = { Text("Akun", maxLines = 1) },
             )
             NavigationBarItem(
                 selected = tab == 1,
                 onClick = { onTab(1) },
                 icon = { Icon(AzaleaIcons.Server, contentDescription = "Server", modifier = Modifier.size(22.dp)) },
-                label = { Text("Server") },
+                label = { Text("Server", maxLines = 1) },
             )
             NavigationBarItem(
                 selected = tab == 2,
                 onClick = { onTab(2) },
-                icon = { Icon(AzaleaIcons.Modules, contentDescription = "Modul", modifier = Modifier.size(22.dp)) },
-                label = { Text("Modul") },
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (activeCount > 0) {
+                                Badge(
+                                    containerColor = if (onlineCount > 0) AzaleaPalette.Emerald else AzaleaPalette.BorderSelected,
+                                    contentColor = Color.Black,
+                                ) { Text(activeCount.toString(), fontSize = 10.sp) }
+                            }
+                        },
+                    ) {
+                        Icon(AzaleaIcons.Sessions, contentDescription = "Sesi", modifier = Modifier.size(22.dp))
+                    }
+                },
+                label = { Text("Sesi", maxLines = 1) },
             )
             NavigationBarItem(
                 selected = tab == 3,
                 onClick = { onTab(3) },
+                icon = { Icon(AzaleaIcons.Modules, contentDescription = "Modul", modifier = Modifier.size(22.dp)) },
+                label = { Text("Modul", maxLines = 1) },
+            )
+            NavigationBarItem(
+                selected = tab == 4,
+                onClick = { onTab(4) },
                 icon = { Icon(AzaleaIcons.Settings, contentDescription = "Setelan", modifier = Modifier.size(22.dp)) },
-                label = { Text("Setelan") },
+                label = { Text("Setelan", maxLines = 1) },
             )
         }
     }
@@ -499,6 +547,137 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
             ) { Text("Simpan") }
             OutlinedButton(onClick = onCancel) { Text("Batal") }
             if (server != null) TextButton(onClick = { onDelete(server.id) }) { Text("Hapus", color = AzaleaPalette.Danger) }
+        }
+    }
+}
+
+@Composable
+private fun SessionsPage(
+    sessions: List<BotSession>,
+    nowMs: Long,
+    onOpen: (String) -> Unit,
+    onGoServers: () -> Unit,
+) {
+    val activeCount = sessions.count { it.isActive() }
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 12.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (sessions.isEmpty()) "Sesi bot aktif akan tampil di sini"
+                    else "${sessions.size} sesi · $activeCount aktif",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AzaleaPalette.TextMuted,
+                )
+                if (activeCount > 0) {
+                    OutlinedButton(
+                        onClick = { Core.disconnectAll() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        border = BorderStroke(1.dp, AzaleaPalette.Border),
+                    ) {
+                        Text("Putus Semua", color = AzaleaPalette.Danger, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        if (sessions.isEmpty()) {
+            item {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = AzaleaPalette.Card),
+                    border = BorderStroke(1.dp, AzaleaPalette.Border),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Belum ada sesi bot", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Pilih username di tab Akun lalu tekan Konek di tab Server. Kamu bisa menjalankan beberapa akun sekaligus dengan username berbeda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AzaleaPalette.TextMuted,
+                        )
+                        Button(onClick = onGoServers) { Text("Ke tab Server") }
+                    }
+                }
+            }
+        } else {
+            items(sessions, key = { it.id }) { s ->
+                val st by s.status.collectAsState()
+                val onlineSince by s.onlineSinceMs.collectAsState()
+                val uptime = if (st == "online" && onlineSince != null) " · ${formatDuration(nowMs - onlineSince!!)}" else ""
+                val isRunning = st != "offline" || s.isWanted()
+                val dotColor = when (st) {
+                    "online" -> AzaleaPalette.Emerald
+                    "connecting", "reconnecting" -> AzaleaPalette.BorderSelected
+                    else -> AzaleaPalette.TextMuted
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpen(s.id) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = AzaleaPalette.Card),
+                    border = BorderStroke(1.dp, if (st == "online") AzaleaPalette.Emerald else AzaleaPalette.Border),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    s.server.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${s.account.username} · ${s.server.host}:${s.server.port}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AzaleaPalette.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    statusLabel(st) + uptime,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (st == "online") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            OutlinedButton(
+                                onClick = { Core.removeSession(s.id) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                border = BorderStroke(1.dp, AzaleaPalette.Border),
+                            ) { Text("Hapus", fontSize = 12.sp, color = AzaleaPalette.TextMuted) }
+                            if (isRunning) {
+                                OutlinedButton(
+                                    onClick = { s.disconnect() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    border = BorderStroke(1.dp, AzaleaPalette.Border),
+                                ) { Text("Putus", fontSize = 12.sp, color = AzaleaPalette.Danger) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { s.connect() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    border = BorderStroke(1.dp, AzaleaPalette.Emerald),
+                                ) { Text("Konek", fontSize = 12.sp, color = AzaleaPalette.Emerald) }
+                            }
+                            Button(
+                                onClick = { onOpen(s.id) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            ) { Text("Buka", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
         }
     }
 }

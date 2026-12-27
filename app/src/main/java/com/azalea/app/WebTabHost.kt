@@ -25,11 +25,11 @@ import java.io.ByteArrayInputStream
 const val WEB_ORIGIN = "https://appassets.azalea.local/"
 
 /**
- * Saluran data global untuk tab WebView.
+ * Saluran data per-sesi untuk tab WebView.
  * Menyimpan HANYA snapshot terbaru per (channel, key) dan menggabungkan kiriman cepat (coalesce),
  * serta berhenti mengirim saat layar tidak aktif agar tidak terjadi replay beruntun setelah AFK.
  */
-object WebTabBus {
+class WebTabBus {
     private class Host(
         var paused: Boolean,
         val pushRaw: (String) -> Unit,
@@ -175,6 +175,7 @@ private fun guessMime(path: String): String {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun GlobalWebTab(
+    bus: WebTabBus,
     channel: String,
     url: String,
     bridgeName: String,
@@ -193,27 +194,27 @@ fun GlobalWebTab(
     val pageReadyRef = androidx.compose.runtime.remember { booleanArrayOf(false) }
     val destroyedRef = androidx.compose.runtime.remember { booleanArrayOf(false) }
 
-    DisposableEffect(lifecycleOwner, channel) {
+    DisposableEffect(lifecycleOwner, bus, channel) {
         val lifecycle = lifecycleOwner?.lifecycle
         val obs = LifecycleEventObserver { _, event ->
             val w = webRef[0] ?: return@LifecycleEventObserver
             val push: (String) -> Unit = { json -> if (!destroyedRef[0]) w.evaluateJavascript("window.__tabMsg($json)", null) }
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    WebTabBus.setPaused(channel, true)
+                    bus.setPaused(channel, true)
                     w.onPause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (latestVisible) {
                         w.onResume()
-                        val latest = WebTabBus.setPaused(channel, false)
+                        val latest = bus.setPaused(channel, false)
                         if (pageReadyRef[0]) {
                             latestOnSync(push)
                             for (msg in latest) push(msg)
                             latestOnRefresh()
                         }
                     } else {
-                        WebTabBus.setPaused(channel, true)
+                        bus.setPaused(channel, true)
                     }
                 }
                 else -> {}
@@ -222,17 +223,17 @@ fun GlobalWebTab(
         lifecycle?.addObserver(obs)
         onDispose {
             lifecycle?.removeObserver(obs)
-            WebTabBus.detach(channel)
+            bus.detach(channel)
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(visible, channel) {
+    androidx.compose.runtime.LaunchedEffect(visible, bus, channel) {
         val w = webRef[0] ?: return@LaunchedEffect
         val isResumed = lifecycleOwner?.lifecycle?.currentState
             ?.isAtLeast(Lifecycle.State.RESUMED) ?: true
         if (visible && isResumed) {
             w.onResume()
-            val latest = WebTabBus.setPaused(channel, false)
+            val latest = bus.setPaused(channel, false)
             if (pageReadyRef[0]) {
                 val push: (String) -> Unit = { json -> if (!destroyedRef[0]) w.evaluateJavascript("window.__tabMsg($json)", null) }
                 latestOnSync(push)
@@ -240,7 +241,7 @@ fun GlobalWebTab(
                 latestOnRefresh()
             }
         } else {
-            WebTabBus.setPaused(channel, true)
+            bus.setPaused(channel, true)
             w.onPause()
         }
     }
@@ -320,7 +321,7 @@ fun GlobalWebTab(
                         val isResumed = lifecycleOwner?.lifecycle?.currentState
                             ?.isAtLeast(Lifecycle.State.RESUMED) ?: true
                         val activeNow = isResumed && latestVisible
-                        val latest = WebTabBus.attach(channel, paused = !activeNow, pushRaw = pushNow)
+                        val latest = bus.attach(channel, paused = !activeNow, pushRaw = pushNow)
                         if (activeNow) {
                             latestOnSync(pushNow)
                             for (msg in latest) pushNow(msg)
@@ -340,7 +341,7 @@ fun GlobalWebTab(
             destroyedRef[0] = true
             pageReadyRef[0] = false
             if (webRef[0] === w) webRef[0] = null
-            WebTabBus.detach(channel)
+            bus.detach(channel)
             w.removeJavascriptInterface(bridgeName)
             w.destroy()
         },

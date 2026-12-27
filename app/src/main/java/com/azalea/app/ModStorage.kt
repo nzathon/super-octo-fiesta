@@ -21,12 +21,13 @@ object ModStorage {
 
     private fun copy(m: String) = JSONObject((data.value[m] ?: JSONObject()).toString())
 
-    /** fromUser = true: kirim juga ke inti yang sedang berjalan. */
+    /** fromUser = true: kirim juga ke semua inti yang sedang berjalan. */
     @Synchronized
-    fun replace(m: String, obj: JSONObject, fromUser: Boolean = true) {
+    fun replace(m: String, obj: JSONObject, fromUser: Boolean = true, sourceSessionId: String? = null) {
         data.value = data.value + (m to obj)
         Store.storagePut(m, obj)
         if (fromUser) Core.sendStorage(m, obj)
+        else if (sourceSessionId != null) Core.sendStorage(m, obj, excludeSessionId = sourceSessionId)
     }
 
     private fun parentOf(root: JSONObject, path: List<Any>): Any? {

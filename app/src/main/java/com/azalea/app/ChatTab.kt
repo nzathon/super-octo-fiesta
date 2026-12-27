@@ -78,18 +78,24 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private object ChatTabUiState {
+private class SessionChatUiState {
     var lastServerKey: String = ""
     var activeTabId: String by mutableStateOf("all")
     val seenMaxIdByTab = mutableStateMapOf<String, Long>()
 }
 
+private object ChatTabUiState {
+    private val bySession = HashMap<String, SessionChatUiState>()
+    fun forSession(id: String): SessionChatUiState = bySession.getOrPut(id) { SessionChatUiState() }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextChange: (String) -> Unit) {
-    val lines by Core.chat.collectAsState()
-    val comp by Core.completions.collectAsState()
-    val players by Core.players.collectAsState()
+internal fun ChatTab(session: BotSession, online: Boolean, serverKey: String, text: String, onTextChange: (String) -> Unit) {
+    val uiState = remember(session.id) { ChatTabUiState.forSession(session.id) }
+    val lines by session.chat.collectAsState()
+    val comp by session.completions.collectAsState()
+    val players by session.players.collectAsState()
     val hashVer by TexCache.hashVersion.collectAsState()
     val allStorage by ModStorage.data.collectAsState()
     val modVer by Modules.version.collectAsState()
@@ -104,16 +110,16 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
     var showQuickEditor by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    val activeServerKey = Core.current()?.first?.let { "${it.host}:${it.port}" } ?: serverKey
-    LaunchedEffect(activeServerKey) {
-        if (ChatTabUiState.lastServerKey != activeServerKey) {
-            ChatTabUiState.lastServerKey = activeServerKey
-            ChatTabUiState.activeTabId = "all"
-            ChatTabUiState.seenMaxIdByTab.clear()
+    val activeServerKey = session.serverKey.ifBlank { serverKey }
+    LaunchedEffect(session.id, activeServerKey) {
+        if (uiState.lastServerKey != activeServerKey) {
+            uiState.lastServerKey = activeServerKey
+            uiState.activeTabId = "all"
+            uiState.seenMaxIdByTab.clear()
         }
     }
-    val activeChatTabId = ChatTabUiState.activeTabId
-    val seenMaxIdByTab = ChatTabUiState.seenMaxIdByTab
+    val activeChatTabId = uiState.activeTabId
+    val seenMaxIdByTab = uiState.seenMaxIdByTab
     val blacklistMasterOn = remember(modVer, mods) { Modules.bool("chat", "blacklist", true) }
     val chatStorage = allStorage["chat"]
     val quickSendAll = remember(chatStorage) { chatStorage?.optBoolean("quick_send", false) == true }
@@ -131,7 +137,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
     val enabledCustomTabs = remember(customTabs) { customTabs.filter { it.enabled } }
     LaunchedEffect(enabledCustomTabs) {
         if (activeChatTabId != "all" && enabledCustomTabs.none { it.id == activeChatTabId }) {
-            ChatTabUiState.activeTabId = "all"
+            uiState.activeTabId = "all"
         }
     }
 
@@ -224,10 +230,10 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
     }
     LaunchedEffect(online, text) {
         if (!online || !text.startsWith("/")) {
-            Core.clearCompletions()
+            session.clearCompletions()
         } else {
             delay(90)
-            Core.requestComplete(text)
+            session.requestComplete(text)
         }
     }
     LaunchedEffect(listState) {
@@ -289,7 +295,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                     )
                 }
                 IconButton(
-                    onClick = { Core.clearChat() },
+                    onClick = { session.clearChat() },
                     modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
@@ -337,7 +343,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                     showUnread = appPrefs.chatShowUnread,
                     selected = activeChatTabId == "all",
                     onClick = {
-                        ChatTabUiState.activeTabId = "all"
+                        uiState.activeTabId = "all"
                         seenMaxIdByTab["all"] = linesForTab("all").lastOrNull()?.id ?: 0L
                         stickToBottom = true
                     },
@@ -349,7 +355,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                         showUnread = appPrefs.chatShowUnread,
                         selected = activeChatTabId == tab.id,
                         onClick = {
-                            ChatTabUiState.activeTabId = tab.id
+                            uiState.activeTabId = tab.id
                             seenMaxIdByTab[tab.id] = linesForTab(tab.id).lastOrNull()?.id ?: 0L
                             stickToBottom = true
                         },
@@ -514,13 +520,13 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                                                 .combinedClickable(
                                                     onClick = {
                                                         selectedChatId = null
-                                                        if (autoSend && online) Core.send(q.cmd)
+                                                        if (autoSend && online) session.send(q.cmd)
                                                         else onTextChange(q.cmd)
                                                     },
                                                     onLongClick = {
                                                         selectedChatId = null
                                                         if (autoSend) onTextChange(q.cmd)
-                                                        else if (online) Core.send(q.cmd)
+                                                        else if (online) session.send(q.cmd)
                                                         else onTextChange(q.cmd)
                                                     },
                                                 ),
@@ -658,11 +664,11 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                             .clip(shape)
                             .combinedClickable(
                                 onClick = {
-                                    if (q.send && online) Core.send(q.cmd)
+                                    if (q.send && online) session.send(q.cmd)
                                     else onTextChange(q.cmd)
                                 },
                                 onLongClick = {
-                                    if (online && !q.cmd.endsWith(" ")) Core.send(q.cmd)
+                                    if (online && !q.cmd.endsWith(" ")) session.send(q.cmd)
                                     else onTextChange(q.cmd)
                                 },
                             ),
@@ -725,7 +731,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 onClick = {
                     if (comp.items.isNotEmpty()) applySuggestion(comp.items.first())
-                    else Core.requestComplete(text, force = true)
+                    else session.requestComplete(text, force = true)
                 },
             ) {
                 Icon(AzaleaIcons.TabComplete, contentDescription = "Lengkapi", modifier = Modifier.size(18.dp))
@@ -741,7 +747,7 @@ internal fun ChatTab(online: Boolean, serverKey: String, text: String, onTextCha
                     } else {
                         text
                     }
-                    Core.send(outgoing)
+                    session.send(outgoing)
                     onTextChange("")
                 },
             ) {

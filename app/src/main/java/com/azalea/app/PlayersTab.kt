@@ -149,8 +149,8 @@ private fun formatPlayerCommand(template: String, playerName: String): String =
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun PlayersTab(serverKey: String, onChatAction: (String) -> Unit) {
-    val players by Core.players.collectAsState()
+internal fun PlayersTab(session: BotSession, serverKey: String, onChatAction: (String) -> Unit) {
+    val players by session.players.collectAsState()
     val allStorage by ModStorage.data.collectAsState()
     val ctx = LocalContext.current
     var selectedPlayerId by remember { mutableStateOf<String?>(null) }
@@ -159,7 +159,7 @@ internal fun PlayersTab(serverKey: String, onChatAction: (String) -> Unit) {
     var searchQuery by remember { mutableStateOf("") }
     var sortByPing by remember { mutableStateOf(false) }
 
-    val activeKey = Core.current()?.first?.let { "${it.host}:${it.port}" } ?: serverKey
+    val activeKey = session.serverKey.ifBlank { serverKey }
     val quickActions = remember(allStorage, activeKey) {
         resolvePlayerQuickActions(allStorage["playerlist"], activeKey)
     }
@@ -308,7 +308,7 @@ internal fun PlayersTab(serverKey: String, onChatAction: (String) -> Unit) {
                                     val cmd = formatPlayerCommand(act.cmd, p.name)
                                     val onActClick = {
                                         selectedPlayerId = null
-                                        if (act.send) Core.send(cmd) else onChatAction(cmd)
+                                        if (act.send) session.send(cmd) else onChatAction(cmd)
                                     }
                                     if (idx == 0) {
                                         Button(

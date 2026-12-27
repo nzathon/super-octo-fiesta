@@ -28,37 +28,38 @@ private val CHIP_TO_SETTING = mapOf(
 /** Jembatan JS -> aplikasi untuk halaman inventory.html (tampilan Monitor lengkap). */
 private class InvBridge(
     private val ctx: Context,
+    private val session: BotSession,
     private val pushCfg: () -> Unit,
 ) {
     @JavascriptInterface
     fun send(action: String, slot: Int, kind: String) {
         when (action) {
             "click" -> when (kind) {
-                "left", "right", "shift", "middle", "drop1", "dropall", "offhand" -> Core.sendInv(kind, slot)
+                "left", "right", "shift", "middle", "drop1", "dropall", "offhand" -> session.sendInv(kind, slot)
                 else -> Core.appLog("aksi '$kind' belum dikenal")
             }
-            "detail", "select", "use", "hit", "crouch" -> Core.sendInv(action, slot)
+            "detail", "select", "use", "hit", "crouch" -> session.sendInv(action, slot)
             "look" -> {
                 val parts = kind.split(",")
                 val yaw = parts.getOrNull(0)?.trim()?.let { if (it == "keep" || it.isEmpty()) null else it.toDoubleOrNull() }
                 val pitch = parts.getOrNull(1)?.trim()?.toDoubleOrNull() ?: 0.0
-                Core.sendInvLook(yaw, pitch)
+                session.sendInvLook(yaw, pitch)
             }
             "look_step" -> {
                 val parts = kind.split(",")
                 val dyaw = parts.getOrNull(0)?.trim()?.toDoubleOrNull() ?: 0.0
                 val dpitch = parts.getOrNull(1)?.trim()?.toDoubleOrNull() ?: 0.0
-                Core.sendInvLookStep(dyaw, dpitch)
+                session.sendInvLookStep(dyaw, dpitch)
             }
-            "close" -> Core.sendInv("close")
-            "refresh" -> Core.sendInv("refresh")
-            "clearFeed" -> Core.sendInv("clear_feed")
+            "close" -> session.sendInv("close")
+            "refresh" -> session.sendInv("refresh")
+            "clearFeed" -> session.sendInv("clear_feed")
             "toggle" -> {
                 val settingKey = CHIP_TO_SETTING[kind] ?: return
                 val next = !Modules.bool("monitor", settingKey, true)
                 Modules.set("monitor", settingKey, next)
                 pushCfg()
-                if (next) Core.sendInv("refresh")
+                if (next) session.sendInv("refresh")
             }
             else -> {}
         }
@@ -73,17 +74,18 @@ private class InvBridge(
 /** Jembatan JS -> aplikasi untuk tab WebView dinamis milik modul Rust baru. */
 private class DynamicWebBridge(
     private val ctx: Context,
+    private val session: BotSession,
     private val tab: WebTabDef,
     private val pushSync: () -> Unit,
 ) {
     @JavascriptInterface
     fun emit(action: String, payloadJson: String) {
-        Core.sendWeb(tab.channel, action, payloadJson)
+        session.sendWeb(tab.channel, action, payloadJson)
     }
 
     @JavascriptInterface
     fun refresh() {
-        Core.sendWeb(tab.channel, "refresh", "{}")
+        session.sendWeb(tab.channel, "refresh", "{}")
     }
 
     @JavascriptInterface
@@ -109,8 +111,8 @@ private fun csv(s: String): JSONArray {
     return a
 }
 
-private fun cfgJson(): String {
-    val name = Core.current()?.second?.username ?: ""
+private fun cfgJson(session: BotSession): String {
+    val name = session.account.username
     val cfg = JSONObject()
         .put("inv", Modules.bool("monitor", "show_inv", true))
         .put("status", Modules.bool("monitor", "show_status", true))
@@ -132,8 +134,8 @@ private fun cfgJson(): String {
         .toString()
 }
 
-private fun dynamicSyncJson(): String {
-    val name = Core.current()?.second?.username ?: ""
+private fun dynamicSyncJson(session: BotSession): String {
+    val name = session.account.username
     return JSONObject()
         .put("type", "sync")
         .put("name", name)
@@ -143,26 +145,27 @@ private fun dynamicSyncJson(): String {
 }
 
 @Composable
-fun InventoryTab(online: Boolean, visible: Boolean = true) {
+fun InventoryTab(session: BotSession, online: Boolean, visible: Boolean = true) {
     if (!online) {
         Text("Konek ke server dulu.", Modifier.padding(16.dp))
         return
     }
     val ctx = LocalContext.current
     GlobalWebTab(
+        bus = session.webBus,
         channel = "monitor",
         url = "${WEB_ORIGIN}inventory.html",
         bridgeName = "Android",
         modifier = Modifier.fillMaxSize(),
         visible = visible,
-        bridgeFactory = { push -> InvBridge(ctx) { push(cfgJson()) } },
-        onSync = { push -> push(cfgJson()) },
-        onResumeRefresh = { Core.sendInv("refresh") },
+        bridgeFactory = { push -> InvBridge(ctx, session) { push(cfgJson(session)) } },
+        onSync = { push -> push(cfgJson(session)) },
+        onResumeRefresh = { session.sendInv("refresh") },
     )
 }
 
 @Composable
-fun DynamicWebTab(tab: WebTabDef, online: Boolean, visible: Boolean = true) {
+fun DynamicWebTab(session: BotSession, tab: WebTabDef, online: Boolean, visible: Boolean = true) {
     if (!online) {
         Text("Konek ke server dulu.", Modifier.padding(16.dp))
         return
@@ -170,13 +173,14 @@ fun DynamicWebTab(tab: WebTabDef, online: Boolean, visible: Boolean = true) {
     val ctx = LocalContext.current
     val cleanHtml = tab.html.trimStart('/')
     GlobalWebTab(
+        bus = session.webBus,
         channel = tab.channel,
         url = "${WEB_ORIGIN}$cleanHtml",
         bridgeName = "Android",
         modifier = Modifier.fillMaxSize(),
         visible = visible,
-        bridgeFactory = { push -> DynamicWebBridge(ctx, tab) { push(dynamicSyncJson()) } },
-        onSync = { push -> push(dynamicSyncJson()) },
-        onResumeRefresh = { Core.sendWeb(tab.channel, "refresh", "{}") },
+        bridgeFactory = { push -> DynamicWebBridge(ctx, session, tab) { push(dynamicSyncJson(session)) } },
+        onSync = { push -> push(dynamicSyncJson(session)) },
+        onResumeRefresh = { session.sendWeb(tab.channel, "refresh", "{}") },
     )
 }

@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
         }
         Store.init(applicationContext)
         Core.init(applicationContext)
+        handleOpenIntent(intent)
         setContent {
             AzaleaTheme {
                 Surface(Modifier.fillMaxSize(), color = AzaleaPalette.Bg) { App() }
@@ -46,13 +47,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_OPEN_SESSION, false)) openSessionTick.intValue++
+        handleOpenIntent(intent)
+    }
+
+    private fun handleOpenIntent(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SESSION, false) == true) {
+            openSessionId.value = intent.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+            openSessionTick.intValue++
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_SESSION = "open_session"
+        const val EXTRA_SESSION_ID = "session_id"
         /** Naik tiap notifikasi diketuk saat aplikasi sudah terbuka; App() membuka layar sesi. */
         val openSessionTick = mutableIntStateOf(0)
+        val openSessionId = mutableStateOf<String?>(null)
         private var crashHooked = false
     }
 }
@@ -60,21 +70,19 @@ class MainActivity : ComponentActivity() {
 sealed interface Screen {
     data object Home : Screen
     data class EditServer(val server: Server?) : Screen
-    data object Session : Screen
+    data class Session(val sessionId: String) : Screen
     data class ModuleDetail(val id: String) : Screen
 }
 
 @Composable
 fun App() {
-    val active = remember { Core.current() }
-    var screen by remember { mutableStateOf<Screen>(if (active != null) Screen.Session else Screen.Home) }
-    var homeTab by rememberSaveable { mutableIntStateOf(1) }   // 0 Akun, 1 Server, 2 Modul, 3 Setelan
+    val sessions by Core.sessions.collectAsState()
+    val initialSession = remember { Core.activeSession()?.takeIf { it.isActive() } }
+    var screen by remember { mutableStateOf<Screen>(if (initialSession != null) Screen.Session(initialSession.id) else Screen.Home) }
+    var homeTab by rememberSaveable { mutableIntStateOf(1) }   // 0 Akun, 1 Server, 2 Sesi, 3 Modul, 4 Setelan
     var servers by remember { mutableStateOf(Store.servers()) }
     var accounts by remember { mutableStateOf(Store.accounts()) }
     var selectedId by remember { mutableStateOf(Store.selectedAccountId()) }
-    var sessionTitle by remember { mutableStateOf(active?.first?.name ?: "") }
-    var sessionUser by remember { mutableStateOf(active?.second?.username ?: "") }
-    var lastConn by remember { mutableStateOf<Pair<Server, Account>?>(active) }
     val storeRev by Store.revision.collectAsState()
     LaunchedEffect(storeRev) {
         if (storeRev > 0) {
@@ -85,9 +93,16 @@ fun App() {
     }
     val openTick by MainActivity.openSessionTick
     LaunchedEffect(openTick) {
-        if (openTick > 0) Core.current()?.let { (sv, acc) ->
-            sessionTitle = sv.name; sessionUser = acc.username; lastConn = sv to acc
-            screen = Screen.Session
+        if (openTick > 0) {
+            val wantedId = MainActivity.openSessionId.value
+            val target = Core.session(wantedId) ?: Core.activeSession()
+            if (target != null) {
+                Core.selectSession(target.id)
+                screen = Screen.Session(target.id)
+            } else {
+                homeTab = 2
+                screen = Screen.Home
+            }
         }
     }
     BackHandler(enabled = screen !is Screen.Home) { screen = Screen.Home }
@@ -105,14 +120,14 @@ fun App() {
             },
             onDeleteAccount = { accounts = Store.deleteAccount(it); selectedId = Store.selectedAccountId() },
             onConnect = { sv, acc ->
-                sessionTitle = sv.name
-                sessionUser = acc.username
-                lastConn = sv to acc
-                Core.connect(sv, acc)
-                screen = Screen.Session
+                val ses = Core.connect(sv, acc)
+                screen = Screen.Session(ses.id)
             },
             onEditServer = { screen = Screen.EditServer(it) },
-            onOpenSession = { screen = Screen.Session },
+            onOpenSession = { id ->
+                Core.selectSession(id)
+                screen = Screen.Session(id)
+            },
             onModuleSettings = { screen = Screen.ModuleDetail(it) },
         )
         is Screen.EditServer -> EditServerScreen(
@@ -122,14 +137,21 @@ fun App() {
             onCancel = { screen = Screen.Home },
         )
         is Screen.ModuleDetail -> ModuleDetailScreen(s.id, onClose = { screen = Screen.Home })
-        is Screen.Session -> SessionScreen(
-            title = sessionTitle.ifBlank { "Sesi" },
-            subtitle = sessionUser,
-            serverKey = lastConn?.first?.let { "${it.host}:${it.port}" } ?: "",
-            canReconnect = lastConn != null,
-            onReconnect = { lastConn?.let { (sv, acc) -> Core.connect(sv, acc) } },
-            onBack = { screen = Screen.Home },
-        )
+        is Screen.Session -> {
+            val target = sessions.firstOrNull { it.id == s.sessionId } ?: sessions.firstOrNull()
+            if (target == null) {
+                LaunchedEffect(Unit) { screen = Screen.Home }
+            } else {
+                SessionScreen(
+                    session = target,
+                    onSelectSession = { nextId ->
+                        Core.selectSession(nextId)
+                        screen = Screen.Session(nextId)
+                    },
+                    onBack = { screen = Screen.Home },
+                )
+            }
+        }
     }
 }
 

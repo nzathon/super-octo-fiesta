@@ -10,7 +10,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -35,29 +37,32 @@ fun copyText(ctx: Context, label: String, text: String) {
 }
 
 /**
- * Pengendali inti Azalea. Menjalankan libazalea.so sebagai proses anak (satu koneksi = satu proses)
- * dan berbicara lewat pipa stdin/stdout. Sambung ulang otomatis diatur di sini.
+ * Satu sesi bot mandiri (1 proses anak azalea-core).
+ * Setiap sesi memiliki state status, log, chat, daftar pemain, tab completion, dan WebTabBus sendiri.
  */
-object Core {
-    val info = MutableStateFlow("Inti: Azalea (Rust)")
-    val infoBad = MutableStateFlow(false)
+class BotSession(
+    val id: String,
+    val server: Server,
+    val account: Account,
+    private val app: Context,
+    private val sched: ScheduledExecutorService,
+    private val onStateChanged: () -> Unit,
+) {
+    val serverKey: String get() = "${server.host}:${server.port}"
+    val label: String get() = "${server.name} · ${account.username}"
+
     val status = MutableStateFlow("offline")        // offline | connecting | online | reconnecting
     val onlineSinceMs = MutableStateFlow<Long?>(null)
     val logs = MutableStateFlow<List<String>>(emptyList())
-    val chat = MutableStateFlow<List<ChatLine>>(emptyList())        // baris chat (berkode ANSI + click command)
+    val chat = MutableStateFlow<List<ChatLine>>(emptyList())
     val players = MutableStateFlow<List<PlayerRow>>(emptyList())
     val completions = MutableStateFlow(TabCompletionState())
-    /** Data WebView dikelola secara global lewat WebTabBus (snapshot terbaru per channel). */
+    val webBus = WebTabBus()
 
-    /** Azalea hanya mengerti satu versi Minecraft (yang ada di dalamnya); dropdown ini cuma tampilan. */
-    val versions = MutableStateFlow(listOf("1.21.11", "1.21.8", "1.21.5", "1.21.4", "1.21.1", "1.20.6", "1.20.4", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.8"))
-
-    private lateinit var app: Context
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private val sched = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "core-sched").apply { isDaemon = true } }
-    private val ansi = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+    private val ansi = Regex("\u001B\[[0-9;]*[A-Za-z]")
 
-    private var wanted: Pair<Server, Account>? = null   // tidak null = pengguna ingin tersambung
+    private var wanted = false
     private var proc: Process? = null
     private var writer: BufferedWriter? = null
     private var gen = 0
@@ -67,56 +72,53 @@ object Core {
     @Volatile
     private var expectedCompleteId = 0
 
-    /** Koneksi yang sedang diinginkan (server, akun), atau null kalau tidak ada. Dipakai UI untuk membuka layar sesi. */
     @Synchronized
-    fun current(): Pair<Server, Account>? = wanted
+    fun isWanted(): Boolean = wanted
 
-    fun init(ctx: Context) {
-        if (!::app.isInitialized) {
-            app = ctx.applicationContext
-            CorePack.refreshInfo(app)
-            ModStorage.load()
-            Modules.load(app)
-        }
-    }
+    @Synchronized
+    fun isActive(): Boolean = wanted || status.value != "offline"
 
-    fun appLog(text: String) = addLog(text)
     fun clearLogs() { synchronized(logs) { logs.value = emptyList() } }
     fun clearChat() { synchronized(chat) { chat.value = emptyList() } }
 
-    private fun addLog(text: String) {
+    fun addLog(text: String) {
         val stamp = synchronized(timeFmt) { timeFmt.format(Date()) }
         synchronized(logs) { logs.value = (logs.value + "$stamp $text").takeLast(400) }
     }
 
+    private fun addChat(text: String, cmds: List<ChatQuickCmd>) {
+        val line = ChatLine(chatSeq.incrementAndGet(), text, cmds)
+        synchronized(chat) { chat.value = (chat.value + line).takeLast(500) }
+    }
+
     @Synchronized
-    fun connect(sv: Server, acc: Account) {
-        wanted = sv to acc
+    fun connect() {
+        wanted = true
         onlineSinceMs.value = null
         attempt = 0
-        BotService.start(app)
         launch(++gen)
+        onStateChanged()
     }
 
     @Synchronized
     fun disconnect() {
-        wanted = null
+        wanted = false
         gen++
         killProc()
         status.value = "offline"
         onlineSinceMs.value = null
         players.value = emptyList()
         completions.value = TabCompletionState()
-        WebTabBus.clear()
+        webBus.clear()
         addLog("diputus oleh pengguna")
-        BotService.stop(app)
+        onStateChanged()
     }
 
     /** Hentikan proses inti dan tunggu hingga benar-benar berhenti sebelum binary ditimpa. */
     fun stopAndAwait(timeoutMs: Long = 1500L) {
         val oldProc: Process?
         synchronized(this) {
-            wanted = null
+            wanted = false
             gen++
             oldProc = proc
             try { writer?.close() } catch (_: Throwable) { }
@@ -127,9 +129,9 @@ object Core {
             onlineSinceMs.value = null
             players.value = emptyList()
             completions.value = TabCompletionState()
-            WebTabBus.clear()
-            BotService.stop(app)
+            webBus.clear()
         }
+        onStateChanged()
         if (oldProc != null) {
             try {
                 if (!oldProc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
@@ -140,12 +142,6 @@ object Core {
         }
     }
 
-    private fun addChat(text: String, cmds: List<ChatQuickCmd>) {
-        val line = ChatLine(chatSeq.incrementAndGet(), text, cmds)
-        synchronized(chat) { chat.value = (chat.value + line).takeLast(500) }
-    }
-
-    /** Kirim storage hasil edit pengguna ke inti yang sedang berjalan (kalau ada). */
     @Synchronized
     fun sendStorage(m: String, obj: JSONObject) {
         try {
@@ -194,7 +190,6 @@ object Core {
         completions.value = TabCompletionState()
     }
 
-    /** Aksi inventory: left | right | shift | select | use | close | detail. */
     @Synchronized
     fun sendInv(action: String, slot: Int = 0) {
         try {
@@ -228,7 +223,6 @@ object Core {
         } catch (_: Throwable) { }
     }
 
-    /** Kirim aksi dari tab WebView dinamis ke inti Azalea. */
     @Synchronized
     fun sendWeb(channel: String, action: String, payloadJson: String = "{}") {
         try {
@@ -244,12 +238,11 @@ object Core {
         } catch (_: Throwable) { }
     }
 
-    /** Kirim perubahan setelan modul ke inti yang sedang berjalan (kalau ada). */
     @Synchronized
-    fun sendSetting(id: String, key: String, value: Any) {
+    fun sendSetting(modId: String, key: String, value: Any) {
         try {
             writer?.apply {
-                write(JSONObject().put("t", "set").put("m", id).put("k", key).put("v", value).toString())
+                write(JSONObject().put("t", "set").put("m", modId).put("k", key).put("v", value).toString())
                 newLine(); flush()
             }
         } catch (_: Throwable) { }
@@ -264,36 +257,36 @@ object Core {
 
     // dipanggil dalam keadaan terkunci
     private fun launch(g: Int) {
-        val target = wanted ?: return
+        if (!wanted) return
         killProc()
         status.value = if (attempt == 0) "connecting" else "reconnecting"
-        Thread({ runBot(g, target.first, target.second) }, "bot-$g").start()
+        Thread({ runBot(g) }, "bot-${id.take(6)}-$g").start()
     }
 
-    private fun runBot(g: Int, sv: Server, acc: Account) {
+    private fun runBot(g: Int) {
         val bin = CorePack.resolveBinary(app)
         if (bin == null || !bin.exists()) {
             addLog("GAGAL: inti Azalea tidak ditemukan (coba import azalea-core-pack.zip)")
-            infoBad.value = true
-            info.value = "Inti Azalea tidak ditemukan"
-            synchronized(this) { if (g == gen) { wanted = null; status.value = "offline" } }
+            Core.infoBad.value = true
+            Core.info.value = "Inti Azalea tidak ditemukan"
+            synchronized(this) { if (g == gen) { wanted = false; status.value = "offline" } }
+            onStateChanged()
             return
         }
         addLog("inti aktif: " + if (CorePack.isUsingExternal(app)) "eksternal (${bin.name})" else "bawaan APK")
-        // DNS dikerjakan di sini (Android punya DNS sendiri). Azalea tidak boleh memakai resolver-nya,
-        // karena resolver itu butuh konteks JNI yang tidak ada di proses terpisah.
-        var rhost = sv.host
-        var rport = sv.port
-        if (sv.port == 25565) ServerPing.srv(sv.host)?.let { rhost = it.first; rport = it.second }
+        var rhost = server.host
+        var rport = server.port
+        if (server.port == 25565) ServerPing.srv(server.host)?.let { rhost = it.first; rport = it.second }
         val ip: String? = try {
             java.net.InetAddress.getAllByName(rhost).sortedBy { it is java.net.Inet6Address }.firstOrNull()?.hostAddress
         } catch (_: Throwable) { null }
         if (ip == null) {
             addLog("gagal mencari alamat IP untuk $rhost (cek internet)")
             synchronized(this) { if (g == gen) { status.value = "offline"; scheduleReconnect(g) } }
+            onStateChanged()
             return
         }
-        if (rhost != sv.host || rport != sv.port) addLog("SRV: ${sv.host} -> $rhost:$rport")
+        if (rhost != server.host || rport != server.port) addLog("SRV: ${server.host} -> $rhost:$rport")
         fun startBinary(targetBin: File): Process {
             targetBin.parentFile?.setExecutable(true, false)
             if (!targetBin.canExecute()) targetBin.setExecutable(true, false)
@@ -318,17 +311,20 @@ object Core {
                     } catch (e2: Throwable) {
                         addLog("gagal menjalankan inti bawaan: ${e2.javaClass.simpleName}: ${e2.message}")
                         synchronized(this) { if (g == gen) { status.value = "offline"; scheduleReconnect(g) } }
+                        onStateChanged()
                         return
                     }
                 } else {
                     addLog("gagal menjalankan inti: $errMsg")
                     CorePack.markExternalFailure(app, errMsg)
                     synchronized(this) { if (g == gen) { status.value = "offline"; scheduleReconnect(g) } }
+                    onStateChanged()
                     return
                 }
             } else {
                 addLog("gagal menjalankan inti: $errMsg")
                 synchronized(this) { if (g == gen) { status.value = "offline"; scheduleReconnect(g) } }
+                onStateChanged()
                 return
             }
         }
@@ -336,12 +332,12 @@ object Core {
             if (g != gen) { p.destroy(); return }
             proc = p
             writer = p.outputStream.bufferedWriter()
-            val cfg = JSONObject().put("host", sv.host).put("port", sv.port)
-                .put("username", acc.username).put("ip", ip).put("rport", rport)
+            val cfg = JSONObject().put("host", server.host).put("port", server.port)
+                .put("username", account.username).put("ip", ip).put("rport", rport)
                 .put("modules", Store.modulesJson()).put("storage", ModStorage.all())
             try { writer?.apply { write(cfg.toString()); newLine(); flush() } } catch (_: Throwable) { }
         }
-        addLog("menyambung ke ${sv.host}:${sv.port} sebagai ${acc.username}")
+        addLog("menyambung ke ${server.host}:${server.port} sebagai ${account.username}")
         try {
             p.inputStream.bufferedReader().forEachLine { handleLine(g, it) }
         } catch (_: Throwable) { }
@@ -354,10 +350,11 @@ object Core {
             onlineSinceMs.value = null
             players.value = emptyList()
             completions.value = TabCompletionState()
-            WebTabBus.clear()
+            webBus.clear()
             addLog("bot berhenti (kode $code)")
             scheduleReconnect(g)
         }
+        onStateChanged()
     }
 
     private fun handleLine(g: Int, raw: String) {
@@ -368,15 +365,22 @@ object Core {
             try {
                 val o = JSONObject(line)
                 when (o.optString("t")) {
-                    "status" -> synchronized(this) {
-                        if (g == gen) {
-                            val s = o.optString("v", "offline")
-                            if (s == "online") {
-                                attempt = 0
-                                if (onlineSinceMs.value == null) onlineSinceMs.value = System.currentTimeMillis()
+                    "status" -> {
+                        var changed = false
+                        synchronized(this) {
+                            if (g == gen) {
+                                val s = o.optString("v", "offline")
+                                if (s == "online") {
+                                    attempt = 0
+                                    if (onlineSinceMs.value == null) onlineSinceMs.value = System.currentTimeMillis()
+                                }
+                                if (s != "offline" && status.value != s) {
+                                    status.value = s   // "offline" diputuskan saat proses berhenti
+                                    changed = true
+                                }
                             }
-                            if (s != "offline") status.value = s   // "offline" diputuskan saat proses berhenti
                         }
+                        if (changed) onStateChanged()
                     }
                     "log" -> {
                         val t = o.optString("v")
@@ -400,12 +404,21 @@ object Core {
                         val sender = o.optString("sender", "").trim()
                         val replyCmd = o.optString("reply_cmd", "").trim()
                         if (body.isNotBlank()) {
-                            BotService.notifyAlert(app, title, body, sender, replyCmd)
+                            BotService.notifyAlert(
+                                ctx = app,
+                                title = title,
+                                body = body,
+                                sender = sender,
+                                replyCmd = replyCmd,
+                                sessionId = id,
+                                serverKey = serverKey,
+                                selfUser = account.username,
+                            )
                         }
                     }
                     "complete" -> {
-                        val id = o.optInt("id", 0)
-                        if (id == expectedCompleteId) {
+                        val cid = o.optInt("id", 0)
+                        if (cid == expectedCompleteId) {
                             val arr = o.optJSONArray("items")
                             val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                                 val it = arr?.optJSONObject(i) ?: return@mapNotNull null
@@ -418,7 +431,7 @@ object Core {
                             }
                             val start = o.optInt("start", 0)
                             val end = o.optInt("end", start)
-                            completions.value = TabCompletionState(id, start, end, items)
+                            completions.value = TabCompletionState(cid, start, end, items)
                         }
                     }
                     "players" -> {
@@ -437,22 +450,23 @@ object Core {
                         }
                         TexCache.rememberHashes(list)
                         players.value = list
+                        Core.syncActivePlayers()
                     }
-                    "inv" -> WebTabBus.publish("monitor", "inv", line)
-                    "mon_status" -> WebTabBus.publish("monitor", "mon_status", line)
-                    "mon_feed" -> WebTabBus.publish("monitor", "mon_feed", line)
-                    "detail" -> WebTabBus.emitLive("monitor", "detail", line)
+                    "inv" -> webBus.publish("monitor", "inv", line)
+                    "mon_status" -> webBus.publish("monitor", "mon_status", line)
+                    "mon_feed" -> webBus.publish("monitor", "mon_feed", line)
+                    "detail" -> webBus.emitLive("monitor", "detail", line)
                     "web" -> {
                         val ch = o.optString("ch")
                         val k = o.optString("k", "state")
                         if (ch.isNotEmpty()) {
-                            if (o.optBoolean("live", false)) WebTabBus.emitLive(ch, k, line)
-                            else WebTabBus.publish(ch, k, line)
+                            if (o.optBoolean("live", false)) webBus.emitLive(ch, k, line)
+                            else webBus.publish(ch, k, line)
                         }
                     }
                     "storage" -> {
                         val m = o.optString("m")
-                        o.optJSONObject("v")?.let { ModStorage.replace(m, it, fromUser = false) }
+                        o.optJSONObject("v")?.let { ModStorage.replace(m, it, fromUser = false, sourceSessionId = id) }
                     }
                 }
                 return
@@ -463,18 +477,16 @@ object Core {
 
     // dipanggil dalam keadaan terkunci
     private fun scheduleReconnect(g: Int) {
-        if (wanted == null) return
+        if (!wanted) return
         if (!Modules.bool("relogin", "enabled", true) || !Modules.bool("relogin", "auto_reconnect", true)) {
             addLog("sambung ulang dimatikan")
-            wanted = null
-            BotService.stop(app)
+            wanted = false
             return
         }
         val max = Modules.num("relogin", "max_reconnect", 0.0).toInt()
         if (max > 0 && attempt >= max) {
             addLog("batas sambung ulang tercapai")
-            wanted = null
-            BotService.stop(app)
+            wanted = false
             return
         }
         val base = Modules.num("relogin", "reconnect_delay", 5.0).toLong().coerceAtLeast(1L)
@@ -484,8 +496,192 @@ object Core {
         addLog("menyambung ulang dalam $delay detik (percobaan $attempt)")
         sched.schedule(Runnable {
             synchronized(this) {
-                if (g == gen && wanted != null) launch(++gen)
+                if (g == gen && wanted) {
+                    launch(++gen)
+                    onStateChanged()
+                }
             }
         }, delay, TimeUnit.SECONDS)
+    }
+}
+
+/**
+ * Pengelola multi-sesi Azalea (1 koneksi = 1 proses BotSession).
+ * Setelan modul & storage tetap global dan disiarkan ke seluruh sesi aktif.
+ */
+object Core {
+    val info = MutableStateFlow("Inti: Azalea (Rust)")
+    val infoBad = MutableStateFlow(false)
+    val sessions = MutableStateFlow<List<BotSession>>(emptyList())
+    val activeSessionId = MutableStateFlow<String?>(null)
+    val activeSummary = MutableStateFlow(0 to 0)     // (activeCount, onlineCount)
+    val status = MutableStateFlow("offline")        // agregat untuk kompatibilitas CorePack / UI
+    val onlineSinceMs = MutableStateFlow<Long?>(null)
+    val logs = MutableStateFlow<List<String>>(emptyList())  // log aplikasi global
+    val players = MutableStateFlow<List<PlayerRow>>(emptyList()) // hash pemain dari sesi aktif untuk tab Akun
+
+    /** Azalea hanya mengerti satu versi Minecraft (yang ada di dalamnya); dropdown ini cuma tampilan. */
+    val versions = MutableStateFlow(listOf("1.21.11", "1.21.8", "1.21.5", "1.21.4", "1.21.1", "1.20.6", "1.20.4", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.8"))
+
+    private lateinit var app: Context
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val sched: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "core-sched").apply { isDaemon = true }
+    }
+
+    fun init(ctx: Context) {
+        if (!::app.isInitialized) {
+            app = ctx.applicationContext
+            CorePack.refreshInfo(app)
+            ModStorage.load()
+            Modules.load(app)
+        }
+    }
+
+    fun appLog(text: String) {
+        val stamp = synchronized(timeFmt) { timeFmt.format(Date()) }
+        synchronized(logs) { logs.value = (logs.value + "$stamp $text").takeLast(400) }
+    }
+
+    fun clearLogs() { synchronized(logs) { logs.value = emptyList() } }
+
+    fun session(id: String?): BotSession? {
+        if (id.isNullOrBlank()) return null
+        return sessions.value.firstOrNull { it.id == id }
+    }
+
+    fun activeSession(): BotSession? {
+        val list = sessions.value
+        val cur = activeSessionId.value?.let { id -> list.firstOrNull { it.id == id } }
+        return cur ?: list.firstOrNull { it.isActive() } ?: list.firstOrNull()
+    }
+
+    /** Koneksi aktif (server, akun), atau null jika tidak ada sesi aktif. */
+    fun current(): Pair<Server, Account>? {
+        val list = sessions.value
+        val cur = activeSessionId.value?.let { id -> list.firstOrNull { it.id == id && it.isActive() } }
+        val chosen = cur ?: list.firstOrNull { it.isActive() }
+        return chosen?.let { it.server to it.account }
+    }
+
+    @Synchronized
+    fun connect(sv: Server, acc: Account): BotSession {
+        val key = "${sv.host.lowercase(Locale.ROOT)}:${sv.port}"
+        val user = acc.username.trim().lowercase(Locale.ROOT)
+        val existing = sessions.value.firstOrNull {
+            "${it.server.host.lowercase(Locale.ROOT)}:${it.server.port}" == key &&
+                it.account.username.trim().lowercase(Locale.ROOT) == user
+        }
+        val target = if (existing != null) {
+            existing
+        } else {
+            val s = BotSession(
+                id = UUID.randomUUID().toString(),
+                server = sv,
+                account = acc,
+                app = app,
+                sched = sched,
+                onStateChanged = { onSessionStateChanged() },
+            )
+            sessions.value = sessions.value + s
+            s
+        }
+        activeSessionId.value = target.id
+        if (!target.isActive()) {
+            target.connect()
+        } else {
+            onSessionStateChanged()
+        }
+        return target
+    }
+
+    fun selectSession(sessionId: String) {
+        if (sessions.value.any { it.id == sessionId }) {
+            activeSessionId.value = sessionId
+            syncActivePlayers()
+        }
+    }
+
+    fun disconnect(sessionId: String? = null) {
+        val target = session(sessionId ?: activeSessionId.value) ?: return
+        target.disconnect()
+    }
+
+    fun disconnectAll() {
+        for (s in sessions.value.toList()) {
+            if (s.isActive()) s.disconnect()
+        }
+    }
+
+    @Synchronized
+    fun removeSession(sessionId: String) {
+        val target = sessions.value.firstOrNull { it.id == sessionId } ?: return
+        target.disconnect()
+        val next = sessions.value.filterNot { it.id == sessionId }
+        sessions.value = next
+        if (activeSessionId.value == sessionId) {
+            activeSessionId.value = next.firstOrNull { it.isActive() }?.id ?: next.firstOrNull()?.id
+        }
+        syncActivePlayers()
+        onSessionStateChanged()
+    }
+
+    /** Hentikan seluruh proses inti dan tunggu sampai selesai (dipakai CorePack saat import/reset). */
+    fun stopAndAwait(timeoutMs: Long = 1500L) {
+        for (s in sessions.value.toList()) {
+            s.stopAndAwait(timeoutMs)
+        }
+        onSessionStateChanged()
+    }
+
+    fun send(text: String, sessionId: String? = null) {
+        val target = if (sessionId != null) session(sessionId) else activeSession()
+        target?.send(text)
+    }
+
+    /** Broadcast perubahan setelan modul ke semua sesi yang sedang berjalan. */
+    fun sendSetting(id: String, key: String, value: Any) {
+        for (s in sessions.value) {
+            s.sendSetting(id, key, value)
+        }
+    }
+
+    /** Broadcast perubahan storage ke semua sesi aktif (kecuali sumber update jika dari Rust). */
+    fun sendStorage(m: String, obj: JSONObject, excludeSessionId: String? = null) {
+        for (s in sessions.value) {
+            if (excludeSessionId != null && s.id == excludeSessionId) continue
+            s.sendStorage(m, obj)
+        }
+    }
+
+    fun syncActivePlayers() {
+        val list = sessions.value
+        val combined = list.flatMap { it.players.value }
+        players.value = combined
+    }
+
+    fun onSessionStateChanged() {
+        val list = sessions.value
+        val activeList = list.filter { it.isActive() }
+        val onlineList = list.filter { it.status.value == "online" }
+        val activeCount = activeList.size
+        val onlineCount = onlineList.size
+        activeSummary.value = activeCount to onlineCount
+
+        status.value = when {
+            onlineCount > 0 -> "online"
+            activeList.any { it.status.value == "connecting" } -> "connecting"
+            activeList.any { it.status.value == "reconnecting" } -> "reconnecting"
+            activeCount > 0 -> "connecting"
+            else -> "offline"
+        }
+        val act = activeSession()
+        onlineSinceMs.value = if (act?.status?.value == "online") act.onlineSinceMs.value
+        else onlineList.firstOrNull()?.onlineSinceMs?.value
+        syncActivePlayers()
+
+        if (::app.isInitialized) {
+            BotService.updateOrStop(app, activeCount, onlineCount)
+        }
     }
 }
