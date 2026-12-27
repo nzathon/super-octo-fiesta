@@ -60,7 +60,7 @@ class BotSession(
     val webBus = WebTabBus()
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private val ansi = Regex("\u001B\[[0-9;]*[A-Za-z]")
+    private val ansi = Regex("\u001B\\[[0-9;]*[A-Za-z]")
 
     private var wanted = false
     private var proc: Process? = null
