@@ -102,6 +102,7 @@ class BotSession(
 
     @Synchronized
     fun disconnect() {
+        val wasRunning = isActive()
         wanted = false
         gen++
         killProc()
@@ -111,6 +112,7 @@ class BotSession(
         completions.value = TabCompletionState()
         webBus.clear()
         addLog("diputus oleh pengguna")
+        if (wasRunning) DiscordRelay.onStatus(this, "offline", "diputus pengguna")
         onStateChanged()
     }
 
@@ -353,6 +355,7 @@ class BotSession(
             webBus.clear()
             addLog("bot berhenti (kode $code)")
             scheduleReconnect(g)
+            DiscordRelay.onStatus(this, status.value, if (wanted) "kode $code" else "berhenti, kode $code")
         }
         onStateChanged()
     }
@@ -380,7 +383,10 @@ class BotSession(
                                 }
                             }
                         }
-                        if (changed) onStateChanged()
+                        if (changed) {
+                            onStateChanged()
+                            if (status.value == "online") DiscordRelay.onStatus(this, "online")
+                        }
                     }
                     "log" -> {
                         val t = o.optString("v")
@@ -397,6 +403,7 @@ class BotSession(
                         }
                         addChat(t, cmds)
                         if (!blocked) addLog(t)
+                        DiscordRelay.onChat(this, t, blocked)
                     }
                     "notify" -> {
                         val title = o.optString("title", "Pesan Pribadi")
@@ -680,6 +687,7 @@ object Core {
         else onlineList.firstOrNull()?.onlineSinceMs?.value
         syncActivePlayers()
 
+        DiscordRelay.reconcileOwners(list)
         if (::app.isInitialized) {
             BotService.updateOrStop(app, activeCount, onlineCount)
         }

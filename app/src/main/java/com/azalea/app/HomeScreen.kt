@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -483,6 +484,11 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
     var name by remember { mutableStateOf(server?.name ?: "") }
     var host by remember { mutableStateOf(server?.host ?: "") }
     var port by remember { mutableStateOf((server?.port ?: 25565).toString()) }
+    var webhooks by remember { mutableStateOf(server?.discordWebhooks ?: emptyList()) }
+    var editingWebhook by remember { mutableStateOf<DiscordWebhook?>(null) }
+    var showWebhookDialog by remember { mutableStateOf(false) }
+    val testStatus = remember { mutableStateMapOf<String, String>() }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val mcVer by Modules.mcVersion.collectAsState()
     val mcProto by Modules.mcProtocol.collectAsState()
 
@@ -530,6 +536,135 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                 )
             }
         }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = AzaleaPalette.Card,
+            border = BorderStroke(1.dp, AzaleaPalette.Border),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Discord Webhook (${webhooks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "Hanya 1 sesi utama per server yang mengirim (oper otomatis jika putus). Bisa tambah beberapa channel dengan filter sendiri.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AzaleaPalette.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            editingWebhook = null
+                            showWebhookDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    ) { Text("+ Tambah", fontSize = 12.sp) }
+                }
+                if (webhooks.isEmpty()) {
+                    Text(
+                        "Belum ada webhook untuk server ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AzaleaPalette.TextMuted,
+                    )
+                } else {
+                    for (wh in webhooks) {
+                        val valid = DiscordRelay.isValidWebhookUrl(wh.url)
+                        val modeTags = buildList {
+                            if (wh.sendStatus) add("Status")
+                            if (wh.sendChat) add("Chat")
+                            if (wh.include.isNotBlank()) add(if (wh.useRegex) "Regex" else "Include")
+                            if (wh.exclude.isNotBlank()) add("Exclude")
+                        }.joinToString(" · ").ifEmpty { "Tidak ada event" }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = AzaleaPalette.CardAlt,
+                            border = BorderStroke(1.dp, if (!valid && wh.enabled) AzaleaPalette.Danger else AzaleaPalette.Border),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            wh.name.ifBlank { "Webhook" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            modeTags,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AzaleaPalette.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (wh.include.isNotBlank()) {
+                                            Text(
+                                                "Ambil: ${wh.include}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AzaleaPalette.Emerald,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val ts = testStatus[wh.id]
+                                        if (!ts.isNullOrBlank()) {
+                                            Text(
+                                                "Tes: $ts",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (ts == "OK") AzaleaPalette.Emerald else AzaleaPalette.Danger,
+                                            )
+                                        } else if (!valid) {
+                                            Text(
+                                                "URL webhook Discord tidak valid",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AzaleaPalette.Danger,
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = wh.enabled,
+                                        onCheckedChange = { en ->
+                                            webhooks = webhooks.map { if (it.id == wh.id) it.copy(enabled = en) else it }
+                                        },
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            editingWebhook = wh
+                                            showWebhookDialog = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Ubah", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = {
+                                            testStatus[wh.id] = "mengirim..."
+                                            DiscordRelay.sendTest(wh, name.trim().ifBlank { host }) { ok, msg ->
+                                                mainHandler.post { testStatus[wh.id] = if (ok) "OK" else msg }
+                                            }
+                                        },
+                                        enabled = valid,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Tes", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = {
+                                            webhooks = webhooks.filterNot { it.id == wh.id }
+                                            testStatus.remove(wh.id)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Hapus", fontSize = 12.sp, color = AzaleaPalette.Danger) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
@@ -540,6 +675,7 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                             host = host,
                             port = port.toIntOrNull() ?: 25565,
                             version = mcVer.ifBlank { server?.version ?: "auto" },
+                            discordWebhooks = webhooks,
                         )
                     )
                 },
@@ -549,6 +685,130 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
             if (server != null) TextButton(onClick = { onDelete(server.id) }) { Text("Hapus", color = AzaleaPalette.Danger) }
         }
     }
+    if (showWebhookDialog) {
+        WebhookEditorDialog(
+            initial = editingWebhook,
+            onDismiss = { showWebhookDialog = false },
+            onSave = { saved ->
+                val exists = webhooks.any { it.id == saved.id }
+                webhooks = if (exists) webhooks.map { if (it.id == saved.id) saved else it } else webhooks + saved
+                testStatus.remove(saved.id)
+                showWebhookDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun WebhookEditorDialog(
+    initial: DiscordWebhook?,
+    onDismiss: () -> Unit,
+    onSave: (DiscordWebhook) -> Unit,
+) {
+    var whName by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var url by remember(initial) { mutableStateOf(initial?.url ?: "") }
+    var enabled by remember(initial) { mutableStateOf(initial?.enabled ?: true) }
+    var sendStatus by remember(initial) { mutableStateOf(initial?.sendStatus ?: true) }
+    var sendChat by remember(initial) { mutableStateOf(initial?.sendChat ?: true) }
+    var onlyUnblocked by remember(initial) { mutableStateOf(initial?.onlyWhenUnblocked ?: true) }
+    var useRegex by remember(initial) { mutableStateOf(initial?.useRegex ?: false) }
+    var include by remember(initial) { mutableStateOf(initial?.include ?: "") }
+    var exclude by remember(initial) { mutableStateOf(initial?.exclude ?: "") }
+    val urlOk = DiscordRelay.isValidWebhookUrl(url)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Tambah Webhook Discord" else "Ubah Webhook Discord") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = whName,
+                    onValueChange = { whName = it },
+                    label = { Text("Nama label / channel (mis. #fishing-loot)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it.trim() },
+                    label = { Text("Webhook URL Discord") },
+                    singleLine = true,
+                    isError = url.isNotBlank() && !urlOk,
+                    supportingText = if (url.isNotBlank() && !urlOk) {
+                        { Text("Harus diawali https://discord.com/api/webhooks/...") }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Aktif", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Kirim status (online/offline/relog)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = sendStatus, onCheckedChange = { sendStatus = it })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Kirim chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = sendChat, onCheckedChange = { sendChat = it })
+                }
+                if (sendChat) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ikuti blacklist chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = onlyUnblocked, onCheckedChange = { onlyUnblocked = it })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Mode regex (pisah ; / baris baru)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = useRegex, onCheckedChange = { useRegex = it })
+                    }
+                    OutlinedTextField(
+                        value = include,
+                        onValueChange = { include = it },
+                        label = {
+                            Text(if (useRegex) "Filter ambil (regex)" else "Filter ambil (pisah koma, kosong=semua)")
+                        },
+                        placeholder = { Text("rare, epic, legendary, divine") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                    )
+                    OutlinedTextField(
+                        value = exclude,
+                        onValueChange = { exclude = it },
+                        label = {
+                            Text(if (useRegex) "Filter buang (regex)" else "Filter buang (pisah koma)")
+                        },
+                        placeholder = { Text("vote, joined, left") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = urlOk,
+                onClick = {
+                    onSave(
+                        DiscordWebhook(
+                            id = initial?.id ?: UUID.randomUUID().toString(),
+                            name = whName.trim().ifBlank { "Webhook" },
+                            url = url.trim(),
+                            enabled = enabled,
+                            sendStatus = sendStatus,
+                            sendChat = sendChat,
+                            include = include.trim(),
+                            exclude = exclude.trim(),
+                            useRegex = useRegex,
+                            onlyWhenUnblocked = onlyUnblocked,
+                        )
+                    )
+                },
+            ) { Text("Simpan") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+    )
 }
 
 @Composable

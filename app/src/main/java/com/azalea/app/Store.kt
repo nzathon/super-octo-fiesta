@@ -8,7 +8,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-data class Server(val id: String, val name: String, val host: String, val port: Int, val version: String)
+data class DiscordWebhook(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val url: String = "",
+    val enabled: Boolean = true,
+    val sendStatus: Boolean = true,
+    val sendChat: Boolean = true,
+    val include: String = "",
+    val exclude: String = "",
+    val useRegex: Boolean = false,
+    val onlyWhenUnblocked: Boolean = true,
+)
+
+data class Server(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int,
+    val version: String,
+    val discordWebhooks: List<DiscordWebhook> = emptyList(),
+)
 
 data class Account(val id: String, val username: String)
 
@@ -145,17 +165,74 @@ object Store {
     }
 
     // ----- server -----
+    private fun parseWebhooks(arr: JSONArray?): List<DiscordWebhook> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<DiscordWebhook>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                DiscordWebhook(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = o.optString("name"),
+                    url = o.optString("url"),
+                    enabled = o.optBoolean("enabled", true),
+                    sendStatus = o.optBoolean("send_status", true),
+                    sendChat = o.optBoolean("send_chat", true),
+                    include = o.optString("include"),
+                    exclude = o.optString("exclude"),
+                    useRegex = o.optBoolean("use_regex", false),
+                    onlyWhenUnblocked = o.optBoolean("only_unblocked", true),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun serializeWebhooks(list: List<DiscordWebhook>): JSONArray {
+        val a = JSONArray()
+        for (w in list) {
+            a.put(
+                JSONObject()
+                    .put("id", w.id)
+                    .put("name", w.name)
+                    .put("url", w.url)
+                    .put("enabled", w.enabled)
+                    .put("send_status", w.sendStatus)
+                    .put("send_chat", w.sendChat)
+                    .put("include", w.include)
+                    .put("exclude", w.exclude)
+                    .put("use_regex", w.useRegex)
+                    .put("only_unblocked", w.onlyWhenUnblocked)
+            )
+        }
+        return a
+    }
+
+    private fun serverToJson(s: Server): JSONObject = JSONObject()
+        .put("id", s.id)
+        .put("name", s.name)
+        .put("host", s.host)
+        .put("port", s.port)
+        .put("version", s.version)
+        .put("discord_webhooks", serializeWebhooks(s.discordWebhooks))
+
+    private fun serverFromJson(o: JSONObject): Server = Server(
+        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+        name = o.optString("name").ifBlank { o.optString("host") },
+        host = o.optString("host"),
+        port = o.optInt("port", 25565),
+        version = o.optString("version", "auto").ifBlank { "auto" },
+        discordWebhooks = parseWebhooks(o.optJSONArray("discord_webhooks")),
+    )
+
     fun servers(): List<Server> {
         val a = JSONArray(prefs?.getString("servers", "[]") ?: "[]")
-        return (0 until a.length()).map { i ->
-            val o = a.getJSONObject(i)
-            Server(o.optString("id"), o.optString("name"), o.optString("host"), o.optInt("port", 25565), o.optString("version", "1.21.11"))
-        }
+        return (0 until a.length()).map { i -> serverFromJson(a.getJSONObject(i)) }
     }
 
     private fun saveServers(list: List<Server>) {
         val a = JSONArray()
-        for (s in list) a.put(JSONObject().put("id", s.id).put("name", s.name).put("host", s.host).put("port", s.port).put("version", s.version))
+        for (s in list) a.put(serverToJson(s))
         prefs?.edit()?.putString("servers", a.toString())?.apply()
     }
 
@@ -256,14 +333,7 @@ object Store {
     fun exportBackupJson(): String {
         val serversArr = JSONArray()
         for (s in servers()) {
-            serversArr.put(
-                JSONObject()
-                    .put("id", s.id)
-                    .put("name", s.name)
-                    .put("host", s.host)
-                    .put("port", s.port)
-                    .put("version", s.version)
-            )
+            serversArr.put(serverToJson(s))
         }
         val accountsArr = JSONArray()
         for (a in accounts()) {
@@ -311,15 +381,7 @@ object Store {
                     val o = arr.optJSONObject(i) ?: continue
                     val host = o.optString("host").trim()
                     if (host.isEmpty()) continue
-                    next.add(
-                        Server(
-                            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
-                            name = o.optString("name").ifBlank { host },
-                            host = host,
-                            port = o.optInt("port", 25565),
-                            version = o.optString("version", "auto").ifBlank { "auto" },
-                        )
-                    )
+                    next.add(serverFromJson(o).copy(host = host))
                 }
                 saveServers(next)
                 svCount = next.size
