@@ -208,14 +208,10 @@ pub fn on_packet(packet: &ClientboundGamePacket) {
 pub async fn on_event(_bot: &Client, event: &Event) {
     match event {
         Event::Login => {
+            // Pembersihan PLAYERS & LISTED dilakukan sinkron di on_packet() pada paket
+            // StartConfiguration/Login agar tidak menghapus PlayerInfoUpdate yang masuk
+            // duluan saat pindah sub-server (Lobby -> Survival).
             ensure_storage();
-            if let Some(m) = PLAYERS.lock().unwrap().as_mut() {
-                m.clear();
-            }
-            if let Some(l) = LISTED.lock().unwrap().as_mut() {
-                l.clear();
-            }
-            emit_now();
         }
         Event::Tick => {
             if !STORAGE_READY.load(Ordering::SeqCst) {
