@@ -511,6 +511,43 @@ object DiscordRelay {
         }
     }
 
+    fun sendAiLog(
+        session: BotSession,
+        webhookId: String,
+        ruleName: String,
+        isAuto: Boolean,
+        senderName: String,
+        incomingMsg: String,
+        aiReply: String,
+    ) {
+        val all = Store.servers()
+        val key = normKey(session.server.host, session.server.port)
+        val srv = all.firstOrNull { it.id == session.server.id }
+            ?: all.firstOrNull { normKey(it.host, it.port) == key }
+            ?: return
+        val hook = srv.discordWebhooks.firstOrNull { it.id == webhookId && isValidWebhookUrl(it.url) } ?: return
+        val url = hook.url.trim()
+        val whName = hook.name.ifBlank { "webhook" }
+        val sender = sanitizeWebhookUsername(session.account.username, "Azalea")
+        val modeLabel = if (isAuto) "Auto-kirim" else "Draft"
+        val color = if (isAuto) EMBED_JOIN_COLOR else 0x5865F2
+        val safeIn = incomingMsg.replace("\r", "").replace("\n", " ").take(300)
+        val safeOut = aiReply.replace("\r", "").replace("\n", " ").take(300)
+        val desc = "**$senderName:** $safeIn\n**Balasan AI:** $safeOut"
+        exec.execute {
+            val embed = JSONObject()
+                .put("color", color)
+                .put("title", "AI Chat · $ruleName ($modeLabel)".take(256))
+                .put("description", desc.take(2000))
+            val payload = JSONObject()
+                .put("username", sender)
+                .put("embeds", JSONArray().put(embed))
+                .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+                .toString()
+            postPayload(url, whName, payload, allowRetry = true)
+        }
+    }
+
     fun sendTest(webhook: DiscordWebhook, serverName: String, onResult: (Boolean, String) -> Unit) {
         val url = webhook.url.trim()
         if (!isValidWebhookUrl(url)) {

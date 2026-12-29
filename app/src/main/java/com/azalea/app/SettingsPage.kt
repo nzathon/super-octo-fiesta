@@ -44,6 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +63,9 @@ fun SettingsPage() {
         }
         item(key = "_backup_restore_") {
             BackupRestoreCard()
+        }
+        item(key = "_ai_settings_") {
+            AiSettingsCard()
         }
         item(key = "_maint_info_") {
             MaintenanceAndInfoCard()
@@ -515,5 +522,182 @@ internal fun QuickCmdEditorDialog(onDismiss: () -> Unit) {
                 TextButton(onClick = { showAdd = false; editIndex = null }) { Text("Batal") }
             },
         )
+    }
+}
+
+
+@Composable
+private fun AiSettingsCard() {
+    val ap by Store.appPrefs.collectAsState()
+    val ai = ap.ai
+    var showKey by remember { mutableStateOf(false) }
+    var testMsg by remember { mutableStateOf<String?>(null) }
+    var testOk by remember { mutableStateOf<Boolean?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    var maxCharsText by remember(ai.maxReplyChars) { mutableStateOf(ai.maxReplyChars.toString()) }
+    var cooldownText by remember(ai.cooldownSec) { mutableStateOf(ai.cooldownSec.toString()) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = AzaleaPalette.Card,
+        border = BorderStroke(1.dp, AzaleaPalette.Border),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "AI Chat (Global)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (ai.apiKey.isNotBlank()) "Siap" else "Belum diset",
+                    fontSize = 12.sp,
+                    color = if (ai.apiKey.isNotBlank()) AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                )
+            }
+            Text(
+                "Dipakai semua server (format OpenAI-compatible). Aturan trigger & command diatur di masing-masing profil server.",
+                style = MaterialTheme.typography.bodySmall,
+                color = AzaleaPalette.TextMuted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        Store.updateAppPrefs {
+                            it.copy(ai = it.ai.copy(
+                                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                                model = "gemini-2.5-flash",
+                            ))
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("Gemini", fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = {
+                        Store.updateAppPrefs {
+                            it.copy(ai = it.ai.copy(
+                                baseUrl = "https://api.groq.com/openai/v1",
+                                model = "llama-3.3-70b-versatile",
+                            ))
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("Groq", fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = {
+                        Store.updateAppPrefs {
+                            it.copy(ai = it.ai.copy(
+                                baseUrl = "https://openrouter.ai/api/v1",
+                                model = "google/gemini-2.5-flash",
+                            ))
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("OpenRouter", fontSize = 12.sp) }
+            }
+            OutlinedTextField(
+                value = ai.baseUrl,
+                onValueChange = { v -> Store.updateAppPrefs { it.copy(ai = it.ai.copy(baseUrl = v.trim())) } },
+                label = { Text("Base URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = ai.model,
+                onValueChange = { v -> Store.updateAppPrefs { it.copy(ai = it.ai.copy(model = v.trim())) } },
+                label = { Text("Model") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = ai.apiKey,
+                onValueChange = { v -> Store.updateAppPrefs { it.copy(ai = it.ai.copy(apiKey = v.trim())) } },
+                label = { Text("API Key (lokal di HP)") },
+                singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showKey = !showKey }) {
+                        Text(if (showKey) "Tutup" else "Lihat", fontSize = 11.sp)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = ai.systemPrompt,
+                onValueChange = { v -> Store.updateAppPrefs { it.copy(ai = it.ai.copy(systemPrompt = v)) } },
+                label = { Text("Persona / System Prompt default") },
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = maxCharsText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        maxCharsText = digits
+                        val num = digits.toIntOrNull()
+                        if (num != null) {
+                            Store.updateAppPrefs { it.copy(ai = it.ai.copy(maxReplyChars = num.coerceIn(20, 220))) }
+                        }
+                    },
+                    label = { Text("Maks karakter") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = cooldownText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        cooldownText = digits
+                        val num = digits.toIntOrNull()
+                        if (num != null) {
+                            Store.updateAppPrefs { it.copy(ai = it.ai.copy(cooldownSec = num.coerceIn(3, 300))) }
+                        }
+                    },
+                    label = { Text("Cooldown (dtk)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !testing && ai.apiKey.isNotBlank() && ai.model.isNotBlank() && AiChat.isValidBaseUrl(ai.baseUrl),
+                    onClick = {
+                        testing = true
+                        testMsg = "menguji..."
+                        testOk = null
+                        AiChat.testConnection(ai) { ok, msg ->
+                            mainHandler.post {
+                                testing = false
+                                testOk = ok
+                                testMsg = if (ok) "OK: $msg" else msg
+                            }
+                        }
+                    },
+                ) { Text("Tes Koneksi") }
+                if (testMsg != null) {
+                    Text(
+                        testMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (testOk) {
+                            true -> AzaleaPalette.Emerald
+                            false -> AzaleaPalette.Danger
+                            null -> AzaleaPalette.TextMuted
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Text(
+                "Catatan: API Key disimpan lokal di HP dan otomatis dikosongkan saat export file backup.",
+                style = MaterialTheme.typography.bodySmall,
+                color = AzaleaPalette.TextMuted,
+            )
+        }
     }
 }

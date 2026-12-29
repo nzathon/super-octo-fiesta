@@ -32,6 +32,30 @@ data class DiscordWebhook(
     val filters: List<DiscordFilter> = emptyList(),
 )
 
+data class AiConfig(
+    val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta/openai",
+    val model: String = "gemini-2.5-flash",
+    val apiKey: String = "",
+    val systemPrompt: String = "Kamu adalah pemain Minecraft biasa. Jawab singkat (1 kalimat), santai bahasa Indonesia, tanpa markdown, tanpa emoji berlebihan, dan jangan pernah menulis perintah slash (/).",
+    val maxReplyChars: Int = 160,
+    val cooldownSec: Int = 12,
+)
+
+data class AiRule(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val enabled: Boolean = true,
+    val mode: String = "draft",          // draft | auto
+    val pattern: String = "",            // regex 2-group: group(1) pengirim, group(2) isi pesan
+    val sendPrefix: String = "",         // mis. "/. ", "/p ", atau "" untuk chat biasa
+    val aliases: String = "",            // pisah koma
+    val allowedSenders: String = "",     // pisah koma, kosong = semua
+    val includeContextRuleIds: List<String> = emptyList(),
+    val includePublicContext: Boolean = false,
+    val webhookId: String = "",
+    val promptOverride: String = "",
+)
+
 data class Server(
     val id: String,
     val name: String,
@@ -39,6 +63,7 @@ data class Server(
     val port: Int,
     val version: String,
     val discordWebhooks: List<DiscordWebhook> = emptyList(),
+    val aiRules: List<AiRule> = emptyList(),
 )
 
 data class Account(val id: String, val username: String)
@@ -52,6 +77,7 @@ data class AppPrefs(
     val chatShowQuickCmd: Boolean = true,
     val chatShowUnread: Boolean = true,
     val chatQuickCmds: List<QuickCmdItem> = DEFAULT_QUICK_CMDS,
+    val ai: AiConfig = AiConfig(),
 )
 
 val DEFAULT_QUICK_CMDS = listOf(
@@ -110,6 +136,20 @@ object Store {
         } else {
             DEFAULT_QUICK_CMDS
         }
+        val aiObj = obj.optJSONObject("ai")
+        val ai = if (aiObj != null) {
+            val defAi = AiConfig()
+            AiConfig(
+                baseUrl = aiObj.optString("base_url").ifBlank { defAi.baseUrl },
+                model = aiObj.optString("model").ifBlank { defAi.model },
+                apiKey = aiObj.optString("api_key"),
+                systemPrompt = aiObj.optString("system_prompt").ifBlank { defAi.systemPrompt },
+                maxReplyChars = aiObj.optInt("max_reply_chars", defAi.maxReplyChars).coerceIn(20, 220),
+                cooldownSec = aiObj.optInt("cooldown_sec", defAi.cooldownSec).coerceIn(3, 300),
+            )
+        } else {
+            AiConfig()
+        }
         return AppPrefs(
             chatShowTime = obj.optBoolean("chat_show_time", false),
             chatShowSeconds = obj.optBoolean("chat_show_seconds", false),
@@ -117,10 +157,11 @@ object Store {
             chatShowQuickCmd = obj.optBoolean("chat_show_quick_cmd", true),
             chatShowUnread = obj.optBoolean("chat_show_unread", true),
             chatQuickCmds = cmds,
+            ai = ai,
         )
     }
 
-    private fun serializeAppPrefs(ap: AppPrefs): JSONObject {
+    private fun serializeAppPrefs(ap: AppPrefs, includeSecrets: Boolean = true): JSONObject {
         val arr = JSONArray()
         for (q in ap.chatQuickCmds) {
             arr.put(
@@ -130,6 +171,13 @@ object Store {
                     .put("send", q.send)
             )
         }
+        val aiObj = JSONObject()
+            .put("base_url", ap.ai.baseUrl)
+            .put("model", ap.ai.model)
+            .put("api_key", if (includeSecrets) ap.ai.apiKey else "")
+            .put("system_prompt", ap.ai.systemPrompt)
+            .put("max_reply_chars", ap.ai.maxReplyChars)
+            .put("cooldown_sec", ap.ai.cooldownSec)
         return JSONObject()
             .put("chat_show_time", ap.chatShowTime)
             .put("chat_show_seconds", ap.chatShowSeconds)
@@ -137,6 +185,7 @@ object Store {
             .put("chat_show_quick_cmd", ap.chatShowQuickCmd)
             .put("chat_show_unread", ap.chatShowUnread)
             .put("chat_quick_cmds", arr)
+            .put("ai", aiObj)
     }
 
     private fun loadAppPrefs() {
@@ -260,6 +309,64 @@ object Store {
         return a
     }
 
+    private fun parseAiRules(arr: JSONArray?): List<AiRule> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<AiRule>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val ctxArr = o.optJSONArray("include_ctx_ids")
+            val ctxIds = ArrayList<String>()
+            if (ctxArr != null) {
+                for (j in 0 until ctxArr.length()) {
+                    val v = ctxArr.optString(j).trim()
+                    if (v.isNotEmpty()) ctxIds.add(v)
+                }
+            }
+            val mode = if (o.optString("mode") == "auto") "auto" else "draft"
+            out.add(
+                AiRule(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = o.optString("name"),
+                    enabled = o.optBoolean("enabled", true),
+                    mode = mode,
+                    pattern = o.optString("pattern"),
+                    sendPrefix = o.optString("send_prefix"),
+                    aliases = o.optString("aliases"),
+                    allowedSenders = o.optString("allowed_senders"),
+                    includeContextRuleIds = ctxIds,
+                    includePublicContext = o.optBoolean("include_public_ctx", false),
+                    webhookId = o.optString("webhook_id"),
+                    promptOverride = o.optString("prompt_override"),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun serializeAiRules(list: List<AiRule>): JSONArray {
+        val a = JSONArray()
+        for (r in list) {
+            val ctxArr = JSONArray()
+            for (cid in r.includeContextRuleIds) ctxArr.put(cid)
+            a.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("name", r.name)
+                    .put("enabled", r.enabled)
+                    .put("mode", r.mode)
+                    .put("pattern", r.pattern)
+                    .put("send_prefix", r.sendPrefix)
+                    .put("aliases", r.aliases)
+                    .put("allowed_senders", r.allowedSenders)
+                    .put("include_ctx_ids", ctxArr)
+                    .put("include_public_ctx", r.includePublicContext)
+                    .put("webhook_id", r.webhookId)
+                    .put("prompt_override", r.promptOverride)
+            )
+        }
+        return a
+    }
+
     private fun serverToJson(s: Server): JSONObject = JSONObject()
         .put("id", s.id)
         .put("name", s.name)
@@ -267,6 +374,7 @@ object Store {
         .put("port", s.port)
         .put("version", s.version)
         .put("discord_webhooks", serializeWebhooks(s.discordWebhooks))
+        .put("ai_rules", serializeAiRules(s.aiRules))
 
     private fun serverFromJson(o: JSONObject): Server = Server(
         id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -275,6 +383,7 @@ object Store {
         port = o.optInt("port", 25565),
         version = o.optString("version", "auto").ifBlank { "auto" },
         discordWebhooks = parseWebhooks(o.optJSONArray("discord_webhooks")),
+        aiRules = parseAiRules(o.optJSONArray("ai_rules")),
     )
 
     fun servers(): List<Server> {
@@ -400,7 +509,7 @@ object Store {
             .put("selected", selectedAccountId())
             .put("modules", modulesJson())
             .put("storage", storageAll())
-            .put("app_prefs", serializeAppPrefs(appPrefs.value))
+            .put("app_prefs", serializeAppPrefs(appPrefs.value, includeSecrets = false))
             .toString(2)
     }
 
@@ -501,7 +610,11 @@ object Store {
 
             if (root.has("app_prefs")) {
                 val apObj = root.optJSONObject("app_prefs")
-                val parsed = parseAppPrefs(apObj)
+                val prevKey = appPrefs.value.ai.apiKey
+                val parsed0 = parseAppPrefs(apObj)
+                val parsed = if (parsed0.ai.apiKey.isBlank() && prevKey.isNotBlank()) {
+                    parsed0.copy(ai = parsed0.ai.copy(apiKey = prevKey))
+                } else parsed0
                 appPrefs.value = parsed
                 prefs?.edit()?.putString("app_prefs", serializeAppPrefs(parsed).toString())?.apply()
             }

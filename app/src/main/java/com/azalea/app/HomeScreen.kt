@@ -29,6 +29,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -485,6 +486,9 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
     var host by remember { mutableStateOf(server?.host ?: "") }
     var port by remember { mutableStateOf((server?.port ?: 25565).toString()) }
     var webhooks by remember { mutableStateOf(server?.discordWebhooks ?: emptyList()) }
+    var aiRules by remember { mutableStateOf(server?.aiRules ?: emptyList()) }
+    var editingAiRule by remember { mutableStateOf<AiRule?>(null) }
+    var showAiRuleDialog by remember { mutableStateOf(false) }
     var editingWebhook by remember { mutableStateOf<DiscordWebhook?>(null) }
     var showWebhookDialog by remember { mutableStateOf(false) }
     val testStatus = remember { mutableStateMapOf<String, String>() }
@@ -665,6 +669,89 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                 }
             }
         }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = AzaleaPalette.Card,
+            border = BorderStroke(1.dp, AzaleaPalette.Border),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Aturan AI Chat (${aiRules.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "Kosongkan jika tidak dipakai di server ini. API Key & Model diatur di Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AzaleaPalette.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            editingAiRule = null
+                            showAiRuleDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    ) { Text("+ Tambah", fontSize = 12.sp) }
+                }
+                if (aiRules.isNotEmpty()) {
+                    for (rule in aiRules) {
+                        val modeLabel = if (rule.mode == "auto") "Auto-kirim" else "Draft Discord"
+                        val pfxLabel = if (rule.sendPrefix.isBlank()) "Chat biasa" else "Prefix: ${rule.sendPrefix.trim()}"
+                        val whLabel = webhooks.firstOrNull { it.id == rule.webhookId }?.name?.ifBlank { "Webhook" } ?: "Tanpa webhook"
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = AzaleaPalette.CardAlt,
+                            border = BorderStroke(1.dp, AzaleaPalette.Border),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            rule.name.ifBlank { "Aturan AI" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "$modeLabel · $pfxLabel · $whLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (rule.mode == "auto") AzaleaPalette.Emerald else AzaleaPalette.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = rule.enabled,
+                                        onCheckedChange = { en ->
+                                            aiRules = aiRules.map { if (it.id == rule.id) it.copy(enabled = en) else it }
+                                        },
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            editingAiRule = rule
+                                            showAiRuleDialog = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Ubah", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = { aiRules = aiRules.filterNot { it.id == rule.id } },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Hapus", fontSize = 12.sp, color = AzaleaPalette.Danger) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
@@ -676,6 +763,7 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                             port = port.toIntOrNull() ?: 25565,
                             version = mcVer.ifBlank { server?.version ?: "auto" },
                             discordWebhooks = webhooks,
+                            aiRules = aiRules,
                         )
                     )
                 },
@@ -684,6 +772,19 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
             OutlinedButton(onClick = onCancel) { Text("Batal") }
             if (server != null) TextButton(onClick = { onDelete(server.id) }) { Text("Hapus", color = AzaleaPalette.Danger) }
         }
+    }
+    if (showAiRuleDialog) {
+        AiRuleEditorDialog(
+            initial = editingAiRule,
+            allRules = aiRules,
+            webhooks = webhooks,
+            onDismiss = { showAiRuleDialog = false },
+            onSave = { saved ->
+                val exists = aiRules.any { it.id == saved.id }
+                aiRules = if (exists) aiRules.map { if (it.id == saved.id) saved else it } else aiRules + saved
+                showAiRuleDialog = false
+            },
+        )
     }
     if (showWebhookDialog) {
         WebhookEditorDialog(
@@ -1144,4 +1245,168 @@ private fun SessionsPage(
             }
         }
     }
+}
+
+
+@Composable
+private fun AiRuleEditorDialog(
+    initial: AiRule?,
+    allRules: List<AiRule>,
+    webhooks: List<DiscordWebhook>,
+    onDismiss: () -> Unit,
+    onSave: (AiRule) -> Unit,
+) {
+    var rName by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var rEnabled by remember(initial) { mutableStateOf(initial?.enabled ?: true) }
+    var rMode by remember(initial) { mutableStateOf(initial?.mode ?: "draft") }
+    var rPattern by remember(initial) { mutableStateOf(initial?.pattern ?: "") }
+    var rPrefix by remember(initial) { mutableStateOf(initial?.sendPrefix ?: "") }
+    var rAliases by remember(initial) { mutableStateOf(initial?.aliases ?: "") }
+    var rAllowed by remember(initial) { mutableStateOf(initial?.allowedSenders ?: "") }
+    var rIncludePublic by remember(initial) { mutableStateOf(initial?.includePublicContext ?: false) }
+    var rCtxIds by remember(initial) { mutableStateOf(initial?.includeContextRuleIds?.toSet() ?: emptySet()) }
+    var rWebhookId by remember(initial) { mutableStateOf(initial?.webhookId ?: "") }
+    var rPrompt by remember(initial) { mutableStateOf(initial?.promptOverride ?: "") }
+    val otherRules = remember(allRules, initial) { allRules.filter { it.id != initial?.id } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Tambah Aturan AI" else "Ubah Aturan AI") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = rName,
+                    onValueChange = { rName = it },
+                    label = { Text("Nama aturan (mis. Clan Chat)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Aktif", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = rEnabled, onCheckedChange = { rEnabled = it })
+                }
+                Text("Mode", style = MaterialTheme.typography.labelMedium, color = AzaleaPalette.TextMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clickable { rMode = "draft" }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = rMode == "draft", onClick = { rMode = "draft" })
+                        Text("Draft ke Discord", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(Modifier.clickable { rMode = "auto" }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = rMode == "auto", onClick = { rMode = "auto" })
+                        Text("Auto-kirim", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                OutlinedTextField(
+                    value = rPattern,
+                    onValueChange = { rPattern = it },
+                    label = { Text("Pattern masuk (regex 2 group)") },
+                    placeholder = { Text("^\\[[^\\]]+\\]\\s*<([^>]+)>\\s*(?:\\[[^\\]]+\\]\\s*)?:\\s*(.*)$") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                )
+                Text(
+                    "group(1) = pengirim, group(2) = isi pesan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AzaleaPalette.TextMuted,
+                )
+                OutlinedTextField(
+                    value = rPrefix,
+                    onValueChange = { rPrefix = it },
+                    label = { Text("Prefix command kirim (mis. /.  atau kosong)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = rAliases,
+                    onValueChange = { rAliases = it },
+                    label = { Text("Alias mention (pisah koma, opsional)") },
+                    placeholder = { Text("bot, asisten") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = rAllowed,
+                    onValueChange = { rAllowed = it },
+                    label = { Text("Whitelist nick (pisah koma, kosong=semua)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ikut baca chat umum (konteks)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = rIncludePublic, onCheckedChange = { rIncludePublic = it })
+                }
+                if (otherRules.isNotEmpty()) {
+                    Text("Konteks aturan lain", style = MaterialTheme.typography.labelMedium, color = AzaleaPalette.TextMuted)
+                    for (other in otherRules) {
+                        val checked = other.id in rCtxIds
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                rCtxIds = if (checked) rCtxIds - other.id else rCtxIds + other.id
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { c ->
+                                    rCtxIds = if (c) rCtxIds + other.id else rCtxIds - other.id
+                                },
+                            )
+                            Text(other.name.ifBlank { "Aturan AI" }, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Text("Webhook draf / log AI", style = MaterialTheme.typography.labelMedium, color = AzaleaPalette.TextMuted)
+                Row(
+                    Modifier.fillMaxWidth().clickable { rWebhookId = "" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = rWebhookId.isBlank(), onClick = { rWebhookId = "" })
+                    Text("Tidak ada (log app saja)", style = MaterialTheme.typography.bodySmall)
+                }
+                for (wh in webhooks) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { rWebhookId = wh.id },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = rWebhookId == wh.id, onClick = { rWebhookId = wh.id })
+                        Text(wh.name.ifBlank { "Webhook" }, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                OutlinedTextField(
+                    value = rPrompt,
+                    onValueChange = { rPrompt = it },
+                    label = { Text("Override persona (opsional)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = rPattern.isNotBlank(),
+                onClick = {
+                    onSave(
+                        AiRule(
+                            id = initial?.id ?: UUID.randomUUID().toString(),
+                            name = rName.trim().ifBlank { "AI Chat" },
+                            enabled = rEnabled,
+                            mode = rMode,
+                            pattern = rPattern.trim(),
+                            sendPrefix = rPrefix,
+                            aliases = rAliases.trim(),
+                            allowedSenders = rAllowed.trim(),
+                            includeContextRuleIds = rCtxIds.toList(),
+                            includePublicContext = rIncludePublic,
+                            webhookId = rWebhookId,
+                            promptOverride = rPrompt.trim(),
+                        )
+                    )
+                },
+            ) { Text("Simpan") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+    )
 }

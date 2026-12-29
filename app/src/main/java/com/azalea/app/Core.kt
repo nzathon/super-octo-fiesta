@@ -112,8 +112,12 @@ class BotSession(
         completions.value = TabCompletionState()
         webBus.clear()
         addLog("diputus oleh pengguna")
-        if (wasRunning) DiscordRelay.onStatus(this, "offline", "diputus pengguna")
+        if (wasRunning) {
+            DiscordRelay.onStatus(this, "offline", "diputus pengguna")
+            AiChat.onStatus(this, "offline")
+        }
         DiscordRelay.clearSession(id)
+        AiChat.clearSession(id)
         onStateChanged()
     }
 
@@ -357,6 +361,7 @@ class BotSession(
             addLog("bot berhenti (kode $code)")
             scheduleReconnect(g)
             DiscordRelay.onStatus(this, status.value, if (wanted) "kode $code" else "berhenti, kode $code")
+            AiChat.onStatus(this, status.value)
         }
         onStateChanged()
     }
@@ -405,6 +410,7 @@ class BotSession(
                         addChat(t, cmds)
                         if (!blocked) addLog(t)
                         DiscordRelay.onChat(this, t, blocked)
+                        AiChat.onChat(this, t, blocked)
                     }
                     "notify" -> {
                         val title = o.optString("title", "Pesan Pribadi")
@@ -690,6 +696,7 @@ object Core {
         syncActivePlayers()
 
         DiscordRelay.reconcileOwners(list)
+        AiChat.reconcileOwners(list)
         if (::app.isInitialized) {
             BotService.updateOrStop(app, activeCount, onlineCount)
         }
