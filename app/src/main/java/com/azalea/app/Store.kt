@@ -221,40 +221,7 @@ object Store {
         val out = ArrayList<DiscordWebhook>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val filters = if (o.has("filters")) {
-                parseFilters(o.optJSONArray("filters"))
-            } else {
-                // Migrasi otomatis dari format lama include/exclude/use_regex
-                val legacy = ArrayList<DiscordFilter>()
-                val useRx = o.optBoolean("use_regex", false)
-                val inc = o.optString("include").trim()
-                val exc = o.optString("exclude").trim()
-                if (exc.isNotEmpty()) {
-                    val parts = if (useRx) exc.split(Regex("[\n;]+")) else exc.split(Regex("[,\n]+"))
-                    for (p in parts.map { it.trim() }.filter { it.isNotEmpty() }) {
-                        legacy.add(
-                            DiscordFilter(
-                                name = "Blacklist",
-                                type = "blacklist",
-                                pattern = if (useRx) "/$p/" else p,
-                            )
-                        )
-                    }
-                }
-                if (inc.isNotEmpty()) {
-                    val parts = if (useRx) inc.split(Regex("[\n;]+")) else inc.split(Regex("[,\n]+"))
-                    for (p in parts.map { it.trim() }.filter { it.isNotEmpty() }) {
-                        legacy.add(
-                            DiscordFilter(
-                                name = "Whitelist",
-                                type = "whitelist",
-                                pattern = if (useRx) "/$p/" else p,
-                            )
-                        )
-                    }
-                }
-                legacy
-            }
+            val filters = parseFilters(o.optJSONArray("filters"))
             out.add(
                 DiscordWebhook(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },

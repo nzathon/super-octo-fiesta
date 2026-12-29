@@ -131,8 +131,11 @@ fun SessionScreen(
         ""
     }
 
+    val isWebTab = sessionView == "tabs" && (activeKey == "inv" || activeKey.startsWith("web:"))
+
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen || !isWebTab,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = AzaleaPalette.Surface) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
