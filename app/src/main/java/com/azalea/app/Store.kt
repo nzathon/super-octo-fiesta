@@ -15,6 +15,8 @@ data class DiscordWebhook(
     val enabled: Boolean = true,
     val sendStatus: Boolean = true,
     val sendChat: Boolean = true,
+    val sendJoinLeave: Boolean = false,
+    val joinLeaveFilter: String = "",
     val include: String = "",
     val exclude: String = "",
     val useRegex: Boolean = false,
@@ -178,6 +180,8 @@ object Store {
                     enabled = o.optBoolean("enabled", true),
                     sendStatus = o.optBoolean("send_status", true),
                     sendChat = o.optBoolean("send_chat", true),
+                    sendJoinLeave = o.optBoolean("send_join_leave", false),
+                    joinLeaveFilter = o.optString("join_leave_filter"),
                     include = o.optString("include"),
                     exclude = o.optString("exclude"),
                     useRegex = o.optBoolean("use_regex", false),
@@ -199,6 +203,8 @@ object Store {
                     .put("enabled", w.enabled)
                     .put("send_status", w.sendStatus)
                     .put("send_chat", w.sendChat)
+                    .put("send_join_leave", w.sendJoinLeave)
+                    .put("join_leave_filter", w.joinLeaveFilter)
                     .put("include", w.include)
                     .put("exclude", w.exclude)
                     .put("use_regex", w.useRegex)

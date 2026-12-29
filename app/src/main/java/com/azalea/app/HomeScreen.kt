@@ -576,6 +576,7 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                         val modeTags = buildList {
                             if (wh.sendStatus) add("Status")
                             if (wh.sendChat) add("Chat")
+                            if (wh.sendJoinLeave) add("Join/Leave")
                             if (wh.include.isNotBlank()) add(if (wh.useRegex) "Regex" else "Include")
                             if (wh.exclude.isNotBlank()) add("Exclude")
                         }.joinToString(" · ").ifEmpty { "Tidak ada event" }
@@ -710,6 +711,8 @@ private fun WebhookEditorDialog(
     var enabled by remember(initial) { mutableStateOf(initial?.enabled ?: true) }
     var sendStatus by remember(initial) { mutableStateOf(initial?.sendStatus ?: true) }
     var sendChat by remember(initial) { mutableStateOf(initial?.sendChat ?: true) }
+    var sendJoinLeave by remember(initial) { mutableStateOf(initial?.sendJoinLeave ?: false) }
+    var joinLeaveFilter by remember(initial) { mutableStateOf(initial?.joinLeaveFilter ?: "") }
     var onlyUnblocked by remember(initial) { mutableStateOf(initial?.onlyWhenUnblocked ?: true) }
     var useRegex by remember(initial) { mutableStateOf(initial?.useRegex ?: false) }
     var include by remember(initial) { mutableStateOf(initial?.include ?: "") }
@@ -749,6 +752,25 @@ private fun WebhookEditorDialog(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Kirim status (online/offline/relog)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = sendStatus, onCheckedChange = { sendStatus = it })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Kirim player join/leave", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = sendJoinLeave, onCheckedChange = { sendJoinLeave = it })
+                }
+                if (sendJoinLeave) {
+                    OutlinedTextField(
+                        value = joinLeaveFilter,
+                        onValueChange = { joinLeaveFilter = it },
+                        label = { Text("Pantau nick tertentu (pisah koma, kosong=semua)") },
+                        placeholder = { Text("Budi, Admin1") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                    )
+                    Text(
+                        "Deteksi lewat paket Player List (abaikan NPC, login awal, & perpindahan server massal). Pastikan modul Player List aktif.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AzaleaPalette.TextMuted,
+                    )
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Kirim chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -798,6 +820,8 @@ private fun WebhookEditorDialog(
                             enabled = enabled,
                             sendStatus = sendStatus,
                             sendChat = sendChat,
+                            sendJoinLeave = sendJoinLeave,
+                            joinLeaveFilter = joinLeaveFilter.trim(),
                             include = include.trim(),
                             exclude = exclude.trim(),
                             useRegex = useRegex,

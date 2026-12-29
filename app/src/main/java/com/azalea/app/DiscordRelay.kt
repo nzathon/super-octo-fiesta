@@ -42,6 +42,8 @@ object DiscordRelay {
     }
 
     private val owners = ConcurrentHashMap<String, String>() // normalized serverKey -> sessionId
+    private val lastPlayersBySession = ConcurrentHashMap<String, Map<String, String>>() // sessionId -> (lowerName -> name)
+    private const val MAX_DIFF_BURST = 15
 
     private class PendingBatch(
         var url: String,
@@ -135,9 +137,56 @@ object DiscordRelay {
         for (h in hooks) {
             enqueue(h, sender, msg, immediate = (newStatus == "offline" || newStatus == "online"))
         }
+        if (newStatus == "offline" || newStatus == "reconnecting") {
+            lastPlayersBySession.remove(session.id)
+        }
         if (newStatus == "offline" && !session.isWanted()) {
             owners.remove(k, session.id)
         }
+    }
+
+    fun onPlayers(session: BotSession, list: List<PlayerRow>) {
+        if (list.isEmpty()) return
+        val selfLower = session.account.username.trim().lowercase(Locale.ROOT)
+        val cur = LinkedHashMap<String, String>(list.size)
+        for (p in list) {
+            val nm = p.name.trim()
+            if (nm.isEmpty() || p.self) continue
+            val low = nm.lowercase(Locale.ROOT)
+            if (low == selfLower) continue
+            cur[low] = nm
+        }
+        val prev = lastPlayersBySession.put(session.id, cur)
+        // Snapshot awal setelah login: simpan sebagai baseline tanpa spam join
+        if (prev == null) return
+        if (!isOwner(session)) return
+        val hooks = resolveWebhooks(session).filter { it.sendJoinLeave }
+        if (hooks.isEmpty()) return
+
+        val joined = cur.entries.filter { it.key !in prev }.map { it.value }
+        val left = prev.entries.filter { it.key !in cur }.map { it.value }
+        if (joined.isEmpty() && left.isEmpty()) return
+        // Hindari spam massal saat pindah lobby / server proxy
+        if (joined.size + left.size > MAX_DIFF_BURST) return
+
+        val sender = "${session.account.username} · ${session.server.name}".take(80)
+        for (h in hooks) {
+            val watch = splitTerms(h.joinLeaveFilter, false).map { it.lowercase(Locale.ROOT) }.toSet()
+            val jFiltered = if (watch.isEmpty()) joined else joined.filter { it.lowercase(Locale.ROOT) in watch }
+            val lFiltered = if (watch.isEmpty()) left else left.filter { it.lowercase(Locale.ROOT) in watch }
+            if (jFiltered.isNotEmpty()) {
+                val label = if (jFiltered.size == 1) "Join" else "Join (${jFiltered.size})"
+                enqueue(h, sender, "➕ **$label**: ${jFiltered.joinToString(", ")}", immediate = false)
+            }
+            if (lFiltered.isNotEmpty()) {
+                val label = if (lFiltered.size == 1) "Leave" else "Leave (${lFiltered.size})"
+                enqueue(h, sender, "➖ **$label**: ${lFiltered.joinToString(", ")}", immediate = false)
+            }
+        }
+    }
+
+    fun clearSession(sessionId: String) {
+        lastPlayersBySession.remove(sessionId)
     }
 
     fun onChat(session: BotSession, rawText: String, blocked: Boolean) {

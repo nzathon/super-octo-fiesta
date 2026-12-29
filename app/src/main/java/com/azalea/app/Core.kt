@@ -113,6 +113,7 @@ class BotSession(
         webBus.clear()
         addLog("diputus oleh pengguna")
         if (wasRunning) DiscordRelay.onStatus(this, "offline", "diputus pengguna")
+        DiscordRelay.clearSession(id)
         onStateChanged()
     }
 
@@ -457,6 +458,7 @@ class BotSession(
                         }
                         TexCache.rememberHashes(list)
                         players.value = list
+                        DiscordRelay.onPlayers(this, list)
                         Core.syncActivePlayers()
                     }
                     "inv" -> webBus.publish("monitor", "inv", line)
