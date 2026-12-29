@@ -27,7 +27,8 @@ object DiscordRelay {
         "canary.discord.com",
         "ptb.discord.com",
     )
-    private val NICK_TOKEN_REGEX = Regex("[A-Za-z0-9_]{3,16}")
+    private val NICK_TOKEN_REGEX = Regex("\\.?[A-Za-z0-9_]{2,16}")
+    private const val DEFAULT_STEVE_AVATAR = "https://mc-heads.net/avatar/MHF_Steve/64"
     private const val MAX_CHUNK = 1850
     private const val BATCH_DELAY_MS = 2500L
     private const val MAX_QUEUE_LINES = 80
@@ -96,16 +97,17 @@ object DiscordRelay {
 
     private fun resolveAvatarUrl(nameOrDisplay: String, session: BotSession): String {
         val cleaned = Ansi.strip(nameOrDisplay).trim()
-        if (cleaned.isEmpty()) return ""
+        if (cleaned.isEmpty()) return DEFAULT_STEVE_AVATAR
         val players = session.players.value
         val lowerCleaned = cleaned.lowercase(Locale.ROOT)
+        // Token diurutkan dari kanan ke kiri agar nick asli dicek sebelum rank (dukung prefix '.' Bedrock)
+        val tokens = NICK_TOKEN_REGEX.findAll(cleaned).map { it.value }.toList().asReversed()
 
-        // 1. Exact match nama asli
+        // 1. Exact match nama asli di tab list
         var match = players.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
 
-        // 2. Match token nick terakhir di dalam group(1) (mis. "[141] 『 Toasted 』 lqY4bot")
+        // 2. Match token nick (termasuk prefix '.' Geyser/Bedrock) di tab list
         if (match == null) {
-            val tokens = NICK_TOKEN_REGEX.findAll(cleaned).map { it.value }.toList().asReversed()
             for (tok in tokens) {
                 match = players.firstOrNull { it.name.equals(tok, ignoreCase = true) }
                 if (match != null) break
@@ -120,26 +122,40 @@ object DiscordRelay {
             }
         }
 
-        val hash = match?.hash?.trim().orEmpty()
-        if (hash.isNotEmpty()) {
-            return "https://mc-heads.net/avatar/$hash.png"
+        // Prioritaskan hash skin terbaru dari tab list, lalu cache TexCache (sama seperti ChatTab)
+        val matchName = match?.name?.trim().orEmpty()
+        val matchHash = match?.hash?.trim().orEmpty()
+            .ifEmpty { if (matchName.isNotEmpty()) TexCache.knownHashFor(matchName).orEmpty() else "" }
+        if (matchHash.isNotEmpty()) {
+            return "https://mc-heads.net/avatar/$matchHash/64"
         }
-        val realName = match?.name?.trim().orEmpty()
-        if (realName.isNotEmpty()) {
-            return "https://mc-heads.net/avatar/$realName/64"
+
+        // Jika belum ketemu di tab list (mis. chat lintas server / baru keluar), cek cache hash di TexCache
+        for (tok in tokens) {
+            val cachedHash = TexCache.knownHashFor(tok)?.trim().orEmpty()
+            if (cachedHash.isNotEmpty()) {
+                return "https://mc-heads.net/avatar/$cachedHash/64"
+            }
         }
-        // Fallback jika persis berupa nick Minecraft valid tapi sedang tidak ada di tab list
-        if (Regex("^[A-Za-z0-9_]{3,16}$").matches(cleaned)) {
-            return "https://mc-heads.net/avatar/$cleaned/64"
+
+        if (matchName.isNotEmpty()) {
+            return "https://mc-heads.net/avatar/$matchName/64"
         }
-        return ""
+        // Fallback token nick terakhir (mc-heads.net otomatis kasih skin Mojang atau Steve)
+        val fallbackTok = tokens.firstOrNull { it.any { ch -> ch.isLetter() || ch == '_' } }
+            ?: tokens.firstOrNull()
+        if (!fallbackTok.isNullOrBlank()) {
+            return "https://mc-heads.net/avatar/$fallbackTok/64"
+        }
+        return DEFAULT_STEVE_AVATAR
     }
 
     private fun avatarUrlForPlayer(name: String, hash: String?): String {
-        val h = hash?.trim().orEmpty()
-        if (h.isNotEmpty()) return "https://mc-heads.net/avatar/$h.png"
         val n = name.trim()
-        return if (n.isNotEmpty()) "https://mc-heads.net/avatar/$n/64" else ""
+        val h = hash?.trim().orEmpty()
+            .ifEmpty { if (n.isNotEmpty()) TexCache.knownHashFor(n).orEmpty() else "" }
+        if (h.isNotEmpty()) return "https://mc-heads.net/avatar/$h/64"
+        return if (n.isNotEmpty()) "https://mc-heads.net/avatar/$n/64" else DEFAULT_STEVE_AVATAR
     }
 
     private fun resolveWebhooks(session: BotSession): List<DiscordWebhook> {
