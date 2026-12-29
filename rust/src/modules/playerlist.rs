@@ -143,23 +143,51 @@ fn is_npc_uuid_or_name(uuid_bytes: &[u8; 16], name: &str) -> bool {
     ver == 2 || name.trim().is_empty() || name.starts_with("CIT-")
 }
 
+fn collect_visible_players(
+    players: &HashMap<String, Value>,
+    listed: Option<&HashMap<String, bool>>,
+) -> Vec<Value> {
+    let me = settings::username();
+    let mut listed_only: Vec<Value> = Vec::new();
+    let mut all_valid: Vec<Value> = Vec::new();
+    let mut has_self_unlisted = false;
+    for (id, v) in players {
+        let name = v["name"].as_str().unwrap_or("");
+        if name.trim().is_empty() || name.starts_with("CIT-") {
+            continue;
+        }
+        let is_listed = listed.and_then(|lm| lm.get(id).copied()).unwrap_or(false);
+        if is_listed {
+            listed_only.push(v.clone());
+        } else if name.eq_ignore_ascii_case(&me) {
+            has_self_unlisted = true;
+        }
+        all_valid.push(v.clone());
+    }
+    // Di server yang memakai plugin TAB 80-slot (mis. 4x20 layout UUID v2), pemain asli
+    // (termasuk bot sendiri) dikirim dengan listed=false. Jika tidak ada satu pun pemain
+    // non-NPC yang listed=true namun bot sendiri ada di daftar listed=false, tampilkan
+    // semua entri non-NPC agar tab Pemain, head chat, dan join/leave Discord tetap jalan.
+    if listed_only.is_empty() && has_self_unlisted {
+        all_valid
+    } else {
+        listed_only
+    }
+}
+
 /// Daftar nama pemain online saat ini (untuk tab completion).
 pub fn online_names() -> Vec<String> {
-    let g = PLAYERS.lock().unwrap();
-    let l = LISTED.lock().unwrap();
-    let mut names: Vec<String> = g
-        .as_ref()
-        .map(|m| {
-            m.iter()
-                .filter(|(id, v)| {
-                    let is_listed = l.as_ref().and_then(|lm| lm.get(*id).copied()).unwrap_or(false);
-                    let name = v["name"].as_str().unwrap_or("");
-                    is_listed && !name.trim().is_empty() && !name.starts_with("CIT-")
-                })
-                .filter_map(|(_, v)| v["name"].as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let visible = {
+        let g = PLAYERS.lock().unwrap();
+        let l = LISTED.lock().unwrap();
+        g.as_ref()
+            .map(|m| collect_visible_players(m, l.as_ref()))
+            .unwrap_or_default()
+    };
+    let mut names: Vec<String> = visible
+        .into_iter()
+        .filter_map(|v| v["name"].as_str().map(|s| s.to_string()))
+        .collect();
     names.sort_by_key(|a| a.to_lowercase());
     names.dedup();
     names
@@ -171,16 +199,7 @@ fn emit_now() {
         let g = PLAYERS.lock().unwrap();
         let l = LISTED.lock().unwrap();
         g.as_ref()
-            .map(|m| {
-                m.iter()
-                    .filter(|(id, v)| {
-                        let is_listed = l.as_ref().and_then(|lm| lm.get(*id).copied()).unwrap_or(false);
-                        let name = v["name"].as_str().unwrap_or("");
-                        is_listed && !name.trim().is_empty() && !name.starts_with("CIT-")
-                    })
-                    .map(|(_, v)| v.clone())
-                    .collect()
-            })
+            .map(|m| collect_visible_players(m, l.as_ref()))
             .unwrap_or_default()
     };
     for p in list.iter_mut() {
@@ -309,13 +328,7 @@ pub async fn on_event(_bot: &Client, event: &Event) {
                 let g = PLAYERS.lock().unwrap();
                 let l = LISTED.lock().unwrap();
                 g.as_ref()
-                    .map(|m| {
-                        !m.iter().any(|(id, v)| {
-                            let is_listed = l.as_ref().and_then(|lm| lm.get(id).copied()).unwrap_or(false);
-                            let name = v["name"].as_str().unwrap_or("");
-                            is_listed && !name.trim().is_empty() && !name.starts_with("CIT-")
-                        })
-                    })
+                    .map(|m| collect_visible_players(m, l.as_ref()).is_empty())
                     .unwrap_or(true)
             };
             if emitted_empty {
