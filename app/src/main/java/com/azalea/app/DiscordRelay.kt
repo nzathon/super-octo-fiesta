@@ -33,6 +33,7 @@ object DiscordRelay {
     private const val BATCH_DELAY_MS = 2500L
     private const val MAX_QUEUE_LINES = 80
     private const val MAX_DIFF_BURST = 15
+    private const val BASELINE_GRACE_MS = 6000L
     private const val EMBED_JOIN_COLOR = 0x57F287
     private const val EMBED_LEAVE_COLOR = 0xED4245
 
@@ -50,6 +51,7 @@ object DiscordRelay {
 
     private val owners = ConcurrentHashMap<String, String>() // normalized serverKey -> sessionId
     private val lastPlayersBySession = ConcurrentHashMap<String, Map<String, CachedPlayer>>()
+    private val suppressJoinLeaveUntil = ConcurrentHashMap<String, Long>()
 
     private data class BatchKey(val hookId: String, val sender: String, val avatarUrl: String)
 
@@ -234,7 +236,13 @@ object DiscordRelay {
     }
 
     fun onPlayers(session: BotSession, list: List<PlayerRow>) {
-        if (list.isEmpty()) return
+        if (list.isEmpty()) {
+            // Transfer sub-server (StartConfiguration/Login) mengirim list kosong: reset baseline agar
+            // pemain di server tujuan tidak dianggap baru join semua.
+            lastPlayersBySession.remove(session.id)
+            suppressJoinLeaveUntil[session.id] = System.currentTimeMillis() + BASELINE_GRACE_MS
+            return
+        }
         val selfLower = session.account.username.trim().lowercase(Locale.ROOT)
         val cur = LinkedHashMap<String, CachedPlayer>(list.size)
         for (p in list) {
@@ -244,9 +252,15 @@ object DiscordRelay {
             if (low == selfLower) continue
             cur[low] = CachedPlayer(nm, Ansi.strip(p.display).trim(), p.hash)
         }
+        val now = System.currentTimeMillis()
         val prev = lastPlayersBySession.put(session.id, cur)
-        // Snapshot awal setelah login: simpan sebagai baseline tanpa spam join
-        if (prev == null) return
+        // Snapshot awal setelah login atau pindah server: simpan sebagai baseline tanpa spam join
+        if (prev == null) {
+            suppressJoinLeaveUntil[session.id] = now + BASELINE_GRACE_MS
+            return
+        }
+        val suppressUntil = suppressJoinLeaveUntil[session.id] ?: 0L
+        if (now < suppressUntil) return
         if (!isOwner(session)) return
         val hooks = resolveWebhooks(session).filter { it.sendJoinLeave }
         if (hooks.isEmpty()) return
@@ -289,6 +303,7 @@ object DiscordRelay {
 
     fun clearSession(sessionId: String) {
         lastPlayersBySession.remove(sessionId)
+        suppressJoinLeaveUntil.remove(sessionId)
     }
 
     private fun compilePattern(raw: String, forceRegex: Boolean): Regex? {
