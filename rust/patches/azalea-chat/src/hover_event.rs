@@ -52,7 +52,7 @@ fn parse_lore_tag(tag: simdnbt::borrow::NbtTag) -> Vec<FormattedText> {
                 }
             } else if let Some(items) = list.strings() {
                 for s in items {
-                    out.push(FormattedText::from(s));
+                    out.push(FormattedText::from(*s));
                 }
             } else if let Some(items) = list.lists() {
                 for sub in items {

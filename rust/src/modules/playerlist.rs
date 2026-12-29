@@ -164,11 +164,11 @@ fn collect_visible_players(
         }
         all_valid.push(v.clone());
     }
-    // Di server yang memakai plugin TAB 80-slot (mis. 4x20 layout UUID v2), pemain asli
-    // (termasuk bot sendiri) dikirim dengan listed=false. Jika tidak ada satu pun pemain
-    // non-NPC yang listed=true namun bot sendiri ada di daftar listed=false, tampilkan
-    // semua entri non-NPC agar tab Pemain, head chat, dan join/leave Discord tetap jalan.
-    if listed_only.is_empty() && has_self_unlisted {
+    // Di server yang memakai plugin TAB 80-slot (mis. 4x20 layout UUID v2), pemain Java asli
+    // (termasuk bot sendiri) dikirim dengan listed=false, sementara pemain Bedrock/Geyser
+    // kadang dikirim dengan listed=true. Selama bot sendiri ada di listed=false, tampilkan
+    // semua entri non-NPC agar pemain Java tidak hilang mendadak saat ada 1 pemain listed=true.
+    if has_self_unlisted {
         all_valid
     } else {
         listed_only
