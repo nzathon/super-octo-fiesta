@@ -577,8 +577,7 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                             if (wh.sendStatus) add("Status")
                             if (wh.sendChat) add("Chat")
                             if (wh.sendJoinLeave) add("Join/Leave")
-                            if (wh.include.isNotBlank()) add(if (wh.useRegex) "Regex" else "Include")
-                            if (wh.exclude.isNotBlank()) add("Exclude")
+                            if (wh.filters.isNotEmpty()) add("${wh.filters.size} filter")
                         }.joinToString(" · ").ifEmpty { "Tidak ada event" }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -603,9 +602,9 @@ fun EditServerScreen(server: Server?, onSave: (Server) -> Unit, onDelete: (Strin
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (wh.include.isNotBlank()) {
+                                        if (wh.filters.isNotEmpty()) {
                                             Text(
-                                                "Ambil: ${wh.include}",
+                                                wh.filters.joinToString(", ") { it.name.ifBlank { it.type } },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = AzaleaPalette.Emerald,
                                                 maxLines = 1,
@@ -714,9 +713,9 @@ private fun WebhookEditorDialog(
     var sendJoinLeave by remember(initial) { mutableStateOf(initial?.sendJoinLeave ?: false) }
     var joinLeaveFilter by remember(initial) { mutableStateOf(initial?.joinLeaveFilter ?: "") }
     var onlyUnblocked by remember(initial) { mutableStateOf(initial?.onlyWhenUnblocked ?: true) }
-    var useRegex by remember(initial) { mutableStateOf(initial?.useRegex ?: false) }
-    var include by remember(initial) { mutableStateOf(initial?.include ?: "") }
-    var exclude by remember(initial) { mutableStateOf(initial?.exclude ?: "") }
+    var filters by remember(initial) { mutableStateOf(initial?.filters ?: emptyList()) }
+    var editingFilter by remember { mutableStateOf<DiscordFilter?>(null) }
+    var showFilterDialog by remember { mutableStateOf(false) }
     val urlOk = DiscordRelay.isValidWebhookUrl(url)
 
     AlertDialog(
@@ -730,7 +729,7 @@ private fun WebhookEditorDialog(
                 OutlinedTextField(
                     value = whName,
                     onValueChange = { whName = it },
-                    label = { Text("Nama label / channel (mis. #fishing-loot)") },
+                    label = { Text("Nama label / channel (mis. #public)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -754,7 +753,7 @@ private fun WebhookEditorDialog(
                     Switch(checked = sendStatus, onCheckedChange = { sendStatus = it })
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Kirim player join/leave", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Kirim player join/leave (embed)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = sendJoinLeave, onCheckedChange = { sendJoinLeave = it })
                 }
                 if (sendJoinLeave) {
@@ -767,7 +766,7 @@ private fun WebhookEditorDialog(
                         maxLines = 2,
                     )
                     Text(
-                        "Deteksi lewat paket Player List (abaikan NPC, login awal, & perpindahan server massal). Pastikan modul Player List aktif.",
+                        "Deteksi lewat paket Player List dengan embed DiscordSRV. Pastikan modul Player List aktif.",
                         style = MaterialTheme.typography.bodySmall,
                         color = AzaleaPalette.TextMuted,
                     )
@@ -781,30 +780,74 @@ private fun WebhookEditorDialog(
                         Text("Ikuti blacklist chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = onlyUnblocked, onCheckedChange = { onlyUnblocked = it })
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Mode regex (pisah ; / baris baru)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = useRegex, onCheckedChange = { useRegex = it })
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = AzaleaPalette.CardAlt,
+                        border = BorderStroke(1.dp, AzaleaPalette.Border),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Filter", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                OutlinedButton(
+                                    onClick = {
+                                        editingFilter = null
+                                        showFilterDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                ) { Text("+", fontSize = 16.sp) }
+                            }
+                            if (filters.isNotEmpty()) {
+                                for (f in filters) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = AzaleaPalette.Card,
+                                        border = BorderStroke(1.dp, AzaleaPalette.Border),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                val badge = if (f.type == "blacklist") "Blacklist" else "Whitelist"
+                                                val extra = when {
+                                                    f.type == "whitelist" && f.useCustomProfile && f.useGroup -> " · Group"
+                                                    f.type == "whitelist" && f.useCustomProfile -> " · Custom"
+                                                    else -> ""
+                                                }
+                                                Text(
+                                                    f.name.ifBlank { badge },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    "$badge$extra · ${f.pattern}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (f.type == "blacklist") AzaleaPalette.Danger else AzaleaPalette.Emerald,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    editingFilter = f
+                                                    showFilterDialog = true
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            ) { Text("Ubah", fontSize = 11.sp) }
+                                            TextButton(
+                                                onClick = { filters = filters.filterNot { it.id == f.id } },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            ) { Text("Hapus", fontSize = 11.sp, color = AzaleaPalette.Danger) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    OutlinedTextField(
-                        value = include,
-                        onValueChange = { include = it },
-                        label = {
-                            Text(if (useRegex) "Filter ambil (regex)" else "Filter ambil (pisah koma, kosong=semua)")
-                        },
-                        placeholder = { Text("rare, epic, legendary, divine") },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 3,
-                    )
-                    OutlinedTextField(
-                        value = exclude,
-                        onValueChange = { exclude = it },
-                        label = {
-                            Text(if (useRegex) "Filter buang (regex)" else "Filter buang (pisah koma)")
-                        },
-                        placeholder = { Text("vote, joined, left") },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 3,
-                    )
                 }
             }
         },
@@ -822,10 +865,147 @@ private fun WebhookEditorDialog(
                             sendChat = sendChat,
                             sendJoinLeave = sendJoinLeave,
                             joinLeaveFilter = joinLeaveFilter.trim(),
-                            include = include.trim(),
-                            exclude = exclude.trim(),
-                            useRegex = useRegex,
                             onlyWhenUnblocked = onlyUnblocked,
+                            filters = filters,
+                        )
+                    )
+                },
+            ) { Text("Simpan") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+    )
+
+    if (showFilterDialog) {
+        FilterEditorDialog(
+            initial = editingFilter,
+            onDismiss = { showFilterDialog = false },
+            onSave = { saved ->
+                val exists = filters.any { it.id == saved.id }
+                filters = if (exists) filters.map { if (it.id == saved.id) saved else it } else filters + saved
+                showFilterDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun FilterEditorDialog(
+    initial: DiscordFilter?,
+    onDismiss: () -> Unit,
+    onSave: (DiscordFilter) -> Unit,
+) {
+    var fName by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var fType by remember(initial) { mutableStateOf(initial?.type ?: "whitelist") }
+    var useCustom by remember(initial) { mutableStateOf(initial?.useCustomProfile ?: false) }
+    var useGroup by remember(initial) { mutableStateOf(initial?.useGroup ?: false) }
+    var customName by remember(initial) { mutableStateOf(initial?.customName ?: "") }
+    var customAvatar by remember(initial) { mutableStateOf(initial?.customAvatarUrl ?: "") }
+    var pattern by remember(initial) { mutableStateOf(initial?.pattern ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Tambah Filter" else "Ubah Filter") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = fName,
+                    onValueChange = { fName = it },
+                    label = { Text("Nama filter") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.clickable { fType = "whitelist" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = fType == "whitelist", onClick = { fType = "whitelist" })
+                        Text("Whitelist", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(
+                        Modifier.clickable { fType = "blacklist" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = fType == "blacklist", onClick = { fType = "blacklist" })
+                        Text("Blacklist", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (fType == "whitelist") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Gunakan profil custom", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = useCustom, onCheckedChange = { useCustom = it })
+                    }
+                    if (useCustom) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Gunakan group", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = useGroup, onCheckedChange = { useGroup = it })
+                        }
+                        if (useGroup) {
+                            Text(
+                                "Mode regex 2 group: group(1) jadi nick pengirim (+ cari PP otomatis), group(2) jadi isi pesan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AzaleaPalette.TextMuted,
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = customName,
+                                onValueChange = { customName = it },
+                                label = { Text("Nick pengirim") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = customAvatar,
+                                onValueChange = { customAvatar = it.trim() },
+                                label = { Text("Link PP (avatar URL)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = pattern,
+                    onValueChange = { pattern = it },
+                    label = {
+                        Text(
+                            if (fType == "whitelist" && useCustom && useGroup) "Pattern (regex 2 group)"
+                            else "Pattern (teks atau /regex/)"
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            if (fType == "whitelist" && useCustom && useGroup) "^\\[\\d+\\]\\s*『[^』]+』\\s*(\\S+)\\s*»\\s*(.*)$"
+                            else "caught Rare"
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = pattern.isNotBlank(),
+                onClick = {
+                    val isWl = fType == "whitelist"
+                    onSave(
+                        DiscordFilter(
+                            id = initial?.id ?: UUID.randomUUID().toString(),
+                            name = fName.trim().ifBlank { if (isWl) "Whitelist" else "Blacklist" },
+                            type = fType,
+                            useCustomProfile = isWl && useCustom,
+                            useGroup = isWl && useCustom && useGroup,
+                            customName = if (isWl && useCustom && !useGroup) customName.trim() else "",
+                            customAvatarUrl = if (isWl && useCustom && !useGroup) customAvatar.trim() else "",
+                            pattern = pattern.trim(),
                         )
                     )
                 },

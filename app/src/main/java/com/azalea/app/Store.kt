@@ -8,6 +8,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class DiscordFilter(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val type: String = "whitelist",        // whitelist | blacklist
+    val useCustomProfile: Boolean = false,
+    val useGroup: Boolean = false,         // true = group(1) nick + auto PP, group(2) pesan (mode regex)
+    val customName: String = "",
+    val customAvatarUrl: String = "",
+    val pattern: String = "",
+)
+
 data class DiscordWebhook(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
@@ -17,10 +28,8 @@ data class DiscordWebhook(
     val sendChat: Boolean = true,
     val sendJoinLeave: Boolean = false,
     val joinLeaveFilter: String = "",
-    val include: String = "",
-    val exclude: String = "",
-    val useRegex: Boolean = false,
     val onlyWhenUnblocked: Boolean = true,
+    val filters: List<DiscordFilter> = emptyList(),
 )
 
 data class Server(
@@ -167,11 +176,85 @@ object Store {
     }
 
     // ----- server -----
+    private fun parseFilters(arr: JSONArray?): List<DiscordFilter> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<DiscordFilter>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val t = o.optString("type", "whitelist").lowercase()
+            out.add(
+                DiscordFilter(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = o.optString("name"),
+                    type = if (t == "blacklist") "blacklist" else "whitelist",
+                    useCustomProfile = o.optBoolean("use_custom_profile", false),
+                    useGroup = o.optBoolean("use_group", false),
+                    customName = o.optString("custom_name"),
+                    customAvatarUrl = o.optString("custom_avatar_url"),
+                    pattern = o.optString("pattern"),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun serializeFilters(list: List<DiscordFilter>): JSONArray {
+        val a = JSONArray()
+        for (f in list) {
+            a.put(
+                JSONObject()
+                    .put("id", f.id)
+                    .put("name", f.name)
+                    .put("type", f.type)
+                    .put("use_custom_profile", f.useCustomProfile)
+                    .put("use_group", f.useGroup)
+                    .put("custom_name", f.customName)
+                    .put("custom_avatar_url", f.customAvatarUrl)
+                    .put("pattern", f.pattern)
+            )
+        }
+        return a
+    }
+
     private fun parseWebhooks(arr: JSONArray?): List<DiscordWebhook> {
         if (arr == null) return emptyList()
         val out = ArrayList<DiscordWebhook>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val filters = if (o.has("filters")) {
+                parseFilters(o.optJSONArray("filters"))
+            } else {
+                // Migrasi otomatis dari format lama include/exclude/use_regex
+                val legacy = ArrayList<DiscordFilter>()
+                val useRx = o.optBoolean("use_regex", false)
+                val inc = o.optString("include").trim()
+                val exc = o.optString("exclude").trim()
+                if (exc.isNotEmpty()) {
+                    val parts = if (useRx) exc.split(Regex("[\n;]+")) else exc.split(Regex("[,\n]+"))
+                    for (p in parts.map { it.trim() }.filter { it.isNotEmpty() }) {
+                        legacy.add(
+                            DiscordFilter(
+                                name = "Blacklist",
+                                type = "blacklist",
+                                pattern = if (useRx) "/$p/" else p,
+                            )
+                        )
+                    }
+                }
+                if (inc.isNotEmpty()) {
+                    val parts = if (useRx) inc.split(Regex("[\n;]+")) else inc.split(Regex("[,\n]+"))
+                    for (p in parts.map { it.trim() }.filter { it.isNotEmpty() }) {
+                        legacy.add(
+                            DiscordFilter(
+                                name = "Whitelist",
+                                type = "whitelist",
+                                pattern = if (useRx) "/$p/" else p,
+                            )
+                        )
+                    }
+                }
+                legacy
+            }
             out.add(
                 DiscordWebhook(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -182,10 +265,8 @@ object Store {
                     sendChat = o.optBoolean("send_chat", true),
                     sendJoinLeave = o.optBoolean("send_join_leave", false),
                     joinLeaveFilter = o.optString("join_leave_filter"),
-                    include = o.optString("include"),
-                    exclude = o.optString("exclude"),
-                    useRegex = o.optBoolean("use_regex", false),
                     onlyWhenUnblocked = o.optBoolean("only_unblocked", true),
+                    filters = filters,
                 )
             )
         }
@@ -205,10 +286,8 @@ object Store {
                     .put("send_chat", w.sendChat)
                     .put("send_join_leave", w.sendJoinLeave)
                     .put("join_leave_filter", w.joinLeaveFilter)
-                    .put("include", w.include)
-                    .put("exclude", w.exclude)
-                    .put("use_regex", w.useRegex)
                     .put("only_unblocked", w.onlyWhenUnblocked)
+                    .put("filters", serializeFilters(w.filters))
             )
         }
         return a

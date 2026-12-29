@@ -12,11 +12,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Pengirim log/status ke Discord Webhook per profil server.
+ * Pengirim log/status/join-leave ke Discord Webhook per profil server.
  * Aturan utama:
  * - Setiap server (host:port) maksimal memiliki 1 sesi utama (owner) yang mengirim ke Discord.
  * - Jika sesi utama putus/offline, kepemilikan otomatis berpindah ke sesi aktif lain di server yang sama.
- * - Setiap server boleh punya banyak webhook (mis. per channel) dengan filter include/exclude sendiri.
+ * - Nama default pengirim cukup username bot saja (tanpa nama server).
  * - URL webhook tidak pernah dicetak ke log.
  */
 object DiscordRelay {
@@ -27,9 +27,13 @@ object DiscordRelay {
         "canary.discord.com",
         "ptb.discord.com",
     )
+    private val NICK_TOKEN_REGEX = Regex("[A-Za-z0-9_]{3,16}")
     private const val MAX_CHUNK = 1850
     private const val BATCH_DELAY_MS = 2500L
     private const val MAX_QUEUE_LINES = 80
+    private const val MAX_DIFF_BURST = 15
+    private const val EMBED_JOIN_COLOR = 0x57F287
+    private const val EMBED_LEAVE_COLOR = 0xED4245
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -41,19 +45,23 @@ object DiscordRelay {
         Thread(r, "discord-relay").apply { isDaemon = true }
     }
 
+    private data class CachedPlayer(val name: String, val displayClean: String, val hash: String?)
+
     private val owners = ConcurrentHashMap<String, String>() // normalized serverKey -> sessionId
-    private val lastPlayersBySession = ConcurrentHashMap<String, Map<String, String>>() // sessionId -> (lowerName -> name)
-    private const val MAX_DIFF_BURST = 15
+    private val lastPlayersBySession = ConcurrentHashMap<String, Map<String, CachedPlayer>>()
+
+    private data class BatchKey(val hookId: String, val sender: String, val avatarUrl: String)
 
     private class PendingBatch(
         var url: String,
         var webhookName: String,
         var senderLabel: String,
+        var avatarUrl: String,
         val lines: ArrayList<String> = ArrayList(),
         var scheduled: Boolean = false,
     )
 
-    private val queues = HashMap<String, PendingBatch>() // webhook.id -> batch
+    private val queues = HashMap<BatchKey, PendingBatch>()
 
     private fun normKey(host: String, port: Int): String =
         "${host.trim().lowercase(Locale.ROOT)}:$port"
@@ -69,6 +77,69 @@ object DiscordRelay {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun sanitizeWebhookUsername(raw: String, fallback: String): String {
+        var s = Ansi.strip(raw).replace("\r", "").replace("\n", " ").trim()
+        if (s.isEmpty()) s = fallback.trim().ifEmpty { "Azalea" }
+        // Discord menolak kata "clyde" atau "discord" di nama webhook
+        s = s.replace(Regex("(?i)clyde"), "clyd\u200be")
+            .replace(Regex("(?i)discord"), "disc\u200bord")
+        if (s.length < 2) s = "$s "
+        return s.take(80)
+    }
+
+    private fun sanitizeAvatarUrl(raw: String?): String {
+        val u = raw?.trim().orEmpty()
+        return if (u.startsWith("https://") || u.startsWith("http://")) u else ""
+    }
+
+    private fun resolveAvatarUrl(nameOrDisplay: String, session: BotSession): String {
+        val cleaned = Ansi.strip(nameOrDisplay).trim()
+        if (cleaned.isEmpty()) return ""
+        val players = session.players.value
+        val lowerCleaned = cleaned.lowercase(Locale.ROOT)
+
+        // 1. Exact match nama asli
+        var match = players.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
+
+        // 2. Match token nick terakhir di dalam group(1) (mis. "[141] 『 Toasted 』 lqY4bot")
+        if (match == null) {
+            val tokens = NICK_TOKEN_REGEX.findAll(cleaned).map { it.value }.toList().asReversed()
+            for (tok in tokens) {
+                match = players.firstOrNull { it.name.equals(tok, ignoreCase = true) }
+                if (match != null) break
+            }
+        }
+
+        // 3. Match display name (untuk /nick atau format custom)
+        if (match == null) {
+            match = players.firstOrNull { p ->
+                val d = Ansi.strip(p.display).trim().lowercase(Locale.ROOT)
+                d.isNotEmpty() && (d == lowerCleaned || lowerCleaned.contains(d) || d.contains(lowerCleaned))
+            }
+        }
+
+        val hash = match?.hash?.trim().orEmpty()
+        if (hash.isNotEmpty()) {
+            return "https://mc-heads.net/avatar/$hash.png"
+        }
+        val realName = match?.name?.trim().orEmpty()
+        if (realName.isNotEmpty()) {
+            return "https://mc-heads.net/avatar/$realName/64"
+        }
+        // Fallback jika persis berupa nick Minecraft valid tapi sedang tidak ada di tab list
+        if (Regex("^[A-Za-z0-9_]{3,16}$").matches(cleaned)) {
+            return "https://mc-heads.net/avatar/$cleaned/64"
+        }
+        return ""
+    }
+
+    private fun avatarUrlForPlayer(name: String, hash: String?): String {
+        val h = hash?.trim().orEmpty()
+        if (h.isNotEmpty()) return "https://mc-heads.net/avatar/$h.png"
+        val n = name.trim()
+        return if (n.isNotEmpty()) "https://mc-heads.net/avatar/$n/64" else ""
     }
 
     private fun resolveWebhooks(session: BotSession): List<DiscordWebhook> {
@@ -117,25 +188,26 @@ object DiscordRelay {
     fun onStatus(session: BotSession, newStatus: String, note: String = "") {
         val k = normKey(session.server.host, session.server.port)
         val wasOwner = owners[k] == session.id || isOwner(session)
-        if (!wasOwner) return
-        val hooks = resolveWebhooks(session).filter { it.sendStatus }
-        if (hooks.isEmpty()) {
-            if (newStatus == "offline" && !session.isWanted()) {
-                owners.remove(k, session.id)
+        if (!wasOwner) {
+            if (newStatus == "offline" || newStatus == "reconnecting") {
+                lastPlayersBySession.remove(session.id)
             }
             return
         }
-        val icon = when (newStatus) {
-            "online" -> "🟢"
-            "reconnecting" -> "🟡"
-            "connecting" -> "🔵"
-            else -> "🔴"
-        }
-        val suffix = if (note.isNotBlank()) " ($note)" else ""
-        val msg = "$icon **${statusLabel(newStatus)}** — `${session.account.username}` @ ${session.server.name}$suffix"
-        val sender = "${session.account.username} · ${session.server.name}".take(80)
-        for (h in hooks) {
-            enqueue(h, sender, msg, immediate = (newStatus == "offline" || newStatus == "online"))
+        val hooks = resolveWebhooks(session).filter { it.sendStatus }
+        if (hooks.isNotEmpty()) {
+            val icon = when (newStatus) {
+                "online" -> "\uD83D\uDFE2"
+                "reconnecting" -> "\uD83D\uDFE1"
+                "connecting" -> "\uD83D\uDD35"
+                else -> "\uD83D\uDD34"
+            }
+            val suffix = if (note.isNotBlank()) " ($note)" else ""
+            val msg = "$icon **${statusLabel(newStatus)}** — `${session.account.username}`$suffix"
+            val sender = sanitizeWebhookUsername(session.account.username, "Azalea")
+            for (h in hooks) {
+                enqueue(h, sender, "", msg, immediate = (newStatus == "offline" || newStatus == "online"))
+            }
         }
         if (newStatus == "offline" || newStatus == "reconnecting") {
             lastPlayersBySession.remove(session.id)
@@ -148,13 +220,13 @@ object DiscordRelay {
     fun onPlayers(session: BotSession, list: List<PlayerRow>) {
         if (list.isEmpty()) return
         val selfLower = session.account.username.trim().lowercase(Locale.ROOT)
-        val cur = LinkedHashMap<String, String>(list.size)
+        val cur = LinkedHashMap<String, CachedPlayer>(list.size)
         for (p in list) {
             val nm = p.name.trim()
             if (nm.isEmpty() || p.self) continue
             val low = nm.lowercase(Locale.ROOT)
             if (low == selfLower) continue
-            cur[low] = nm
+            cur[low] = CachedPlayer(nm, Ansi.strip(p.display).trim(), p.hash)
         }
         val prev = lastPlayersBySession.put(session.id, cur)
         // Snapshot awal setelah login: simpan sebagai baseline tanpa spam join
@@ -166,21 +238,35 @@ object DiscordRelay {
         val joined = cur.entries.filter { it.key !in prev }.map { it.value }
         val left = prev.entries.filter { it.key !in cur }.map { it.value }
         if (joined.isEmpty() && left.isEmpty()) return
-        // Hindari spam massal saat pindah lobby / server proxy
         if (joined.size + left.size > MAX_DIFF_BURST) return
 
-        val sender = "${session.account.username} · ${session.server.name}".take(80)
+        val sender = sanitizeWebhookUsername(session.account.username, "Azalea")
         for (h in hooks) {
-            val watch = splitTerms(h.joinLeaveFilter, false).map { it.lowercase(Locale.ROOT) }.toSet()
-            val jFiltered = if (watch.isEmpty()) joined else joined.filter { it.lowercase(Locale.ROOT) in watch }
-            val lFiltered = if (watch.isEmpty()) left else left.filter { it.lowercase(Locale.ROOT) in watch }
-            if (jFiltered.isNotEmpty()) {
-                val label = if (jFiltered.size == 1) "Join" else "Join (${jFiltered.size})"
-                enqueue(h, sender, "➕ **$label**: ${jFiltered.joinToString(", ")}", immediate = false)
+            val watch = h.joinLeaveFilter.split(Regex("[,\\n]+"))
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val jFiltered = if (watch.isEmpty()) joined else joined.filter { it.name.lowercase(Locale.ROOT) in watch }
+            val lFiltered = if (watch.isEmpty()) left else left.filter { it.name.lowercase(Locale.ROOT) in watch }
+            for (p in jFiltered) {
+                val iconUrl = avatarUrlForPlayer(p.name, p.hash)
+                sendEmbedAsync(
+                    hook = h,
+                    sender = sender,
+                    authorName = "${p.name} joined the server",
+                    authorIconUrl = iconUrl,
+                    color = EMBED_JOIN_COLOR,
+                )
             }
-            if (lFiltered.isNotEmpty()) {
-                val label = if (lFiltered.size == 1) "Leave" else "Leave (${lFiltered.size})"
-                enqueue(h, sender, "➖ **$label**: ${lFiltered.joinToString(", ")}", immediate = false)
+            for (p in lFiltered) {
+                val iconUrl = avatarUrlForPlayer(p.name, p.hash)
+                sendEmbedAsync(
+                    hook = h,
+                    sender = sender,
+                    authorName = "${p.name} left the server",
+                    authorIconUrl = iconUrl,
+                    color = EMBED_LEAVE_COLOR,
+                )
             }
         }
     }
@@ -189,62 +275,101 @@ object DiscordRelay {
         lastPlayersBySession.remove(sessionId)
     }
 
+    private fun compilePattern(raw: String, forceRegex: Boolean): Regex? {
+        val p = raw.trim()
+        if (p.isEmpty()) return null
+        if (forceRegex) {
+            val unwrapped = if (p.length >= 2 && p.startsWith("/") && p.endsWith("/")) p.substring(1, p.length - 1) else p
+            return try { Regex(unwrapped, RegexOption.IGNORE_CASE) } catch (_: Throwable) { null }
+        }
+        if (p.length >= 2 && p.startsWith("/") && p.endsWith("/")) {
+            return try { Regex(p.substring(1, p.length - 1), RegexOption.IGNORE_CASE) } catch (_: Throwable) { null }
+        }
+        return null
+    }
+
+    private fun matchFilter(text: String, f: DiscordFilter): MatchResult? {
+        val pat = f.pattern.trim()
+        if (pat.isEmpty()) return null
+        val rx = compilePattern(pat, forceRegex = f.useCustomProfile && f.useGroup && f.type == "whitelist")
+        return if (rx != null) {
+            rx.find(text)
+        } else {
+            if (text.contains(pat, ignoreCase = true)) {
+                Regex(Regex.escape(pat), RegexOption.IGNORE_CASE).find(text)
+            } else {
+                null
+            }
+        }
+    }
+
     fun onChat(session: BotSession, rawText: String, blocked: Boolean) {
         if (!isOwner(session)) return
         val hooks = resolveWebhooks(session).filter { it.sendChat }
         if (hooks.isEmpty()) return
         val clean = Ansi.strip(rawText).replace("\r", "").trim()
         if (clean.isEmpty()) return
-        val sender = "${session.account.username} · ${session.server.name}".take(80)
+        val defaultSender = sanitizeWebhookUsername(session.account.username, "Azalea")
+
         for (h in hooks) {
             if (h.onlyWhenUnblocked && blocked) continue
-            if (!matchesFilter(clean, h)) continue
-            enqueue(h, sender, clean, immediate = false)
-        }
-    }
+            val blacklist = h.filters.filter { it.type == "blacklist" && it.pattern.isNotBlank() }
+            if (blacklist.any { matchFilter(clean, it) != null }) continue
 
-    private fun splitTerms(raw: String, useRegex: Boolean): List<String> {
-        val sep = if (useRegex) Regex("[\n;]+") else Regex("[,\n]+")
-        return raw.split(sep).map { it.trim() }.filter { it.isNotEmpty() }
-    }
-
-    internal fun matchesFilter(text: String, hook: DiscordWebhook): Boolean {
-        val inc = splitTerms(hook.include, hook.useRegex)
-        val exc = splitTerms(hook.exclude, hook.useRegex)
-        val lower = text.lowercase(Locale.ROOT)
-        if (inc.isNotEmpty()) {
-            val hit = if (hook.useRegex) {
-                inc.any { pat ->
-                    try { Regex(pat, RegexOption.IGNORE_CASE).containsMatchIn(text) } catch (_: Throwable) { false }
-                }
-            } else {
-                inc.any { lower.contains(it.lowercase(Locale.ROOT)) }
+            val whitelist = h.filters.filter { it.type == "whitelist" && it.pattern.isNotBlank() }
+            if (whitelist.isEmpty()) {
+                enqueue(h, defaultSender, "", clean, immediate = false)
+                continue
             }
-            if (!hit) return false
-        }
-        if (exc.isNotEmpty()) {
-            val bad = if (hook.useRegex) {
-                exc.any { pat ->
-                    try { Regex(pat, RegexOption.IGNORE_CASE).containsMatchIn(text) } catch (_: Throwable) { false }
+
+            var matchedRule: DiscordFilter? = null
+            var matchRes: MatchResult? = null
+            for (f in whitelist) {
+                val m = matchFilter(clean, f)
+                if (m != null) {
+                    matchedRule = f
+                    matchRes = m
+                    break
                 }
-            } else {
-                exc.any { lower.contains(it.lowercase(Locale.ROOT)) }
             }
-            if (bad) return false
+            if (matchedRule == null || matchRes == null) continue
+
+            var outSender = defaultSender
+            var outAvatar = ""
+            var outContent = clean
+
+            if (matchedRule.useCustomProfile) {
+                if (matchedRule.useGroup) {
+                    val g1 = matchRes.groupValues.getOrNull(1)?.trim().orEmpty()
+                    val g2 = matchRes.groupValues.getOrNull(2)?.trim().orEmpty()
+                    if (g1.isNotEmpty() && matchRes.groupValues.size >= 3) {
+                        outSender = sanitizeWebhookUsername(g1, defaultSender)
+                        outAvatar = resolveAvatarUrl(g1, session)
+                        outContent = g2.ifEmpty { clean }
+                    }
+                } else {
+                    if (matchedRule.customName.isNotBlank()) {
+                        outSender = sanitizeWebhookUsername(matchedRule.customName, defaultSender)
+                    }
+                    outAvatar = sanitizeAvatarUrl(matchedRule.customAvatarUrl)
+                }
+            }
+            enqueue(h, outSender, outAvatar, outContent, immediate = false)
         }
-        return true
     }
 
-    private fun enqueue(hook: DiscordWebhook, sender: String, line: String, immediate: Boolean) {
+    private fun enqueue(hook: DiscordWebhook, sender: String, avatarUrl: String, line: String, immediate: Boolean) {
         val safeLine = line.take(MAX_CHUNK)
+        val key = BatchKey(hook.id, sender, avatarUrl)
         var flushNow = false
         synchronized(queues) {
-            val batch = queues.getOrPut(hook.id) {
-                PendingBatch(hook.url.trim(), hook.name.ifBlank { "webhook" }, sender)
+            val batch = queues.getOrPut(key) {
+                PendingBatch(hook.url.trim(), hook.name.ifBlank { "webhook" }, sender, avatarUrl)
             }
             batch.url = hook.url.trim()
             batch.webhookName = hook.name.ifBlank { "webhook" }
             batch.senderLabel = sender
+            batch.avatarUrl = avatarUrl
             batch.lines.add(safeLine)
             while (batch.lines.size > MAX_QUEUE_LINES) {
                 batch.lines.removeAt(0)
@@ -257,26 +382,31 @@ object DiscordRelay {
                 }
             } else if (!batch.scheduled) {
                 batch.scheduled = true
-                exec.schedule({ flushBatch(hook.id) }, BATCH_DELAY_MS, TimeUnit.MILLISECONDS)
+                exec.schedule({ flushBatch(key) }, BATCH_DELAY_MS, TimeUnit.MILLISECONDS)
             }
         }
         if (flushNow) {
-            exec.execute { flushBatch(hook.id) }
+            exec.execute { flushBatch(key) }
         }
     }
 
-    private fun flushBatch(hookId: String) {
+    private fun flushBatch(key: BatchKey) {
         val url: String
         val whName: String
         val sender: String
+        val avatarUrl: String
         val lines: List<String>
         synchronized(queues) {
-            val batch = queues[hookId] ?: return
+            val batch = queues[key] ?: return
             batch.scheduled = false
-            if (batch.lines.isEmpty()) return
+            if (batch.lines.isEmpty()) {
+                queues.remove(key)
+                return
+            }
             url = batch.url
             whName = batch.webhookName
             sender = batch.senderLabel
+            avatarUrl = batch.avatarUrl
             lines = batch.lines.toList()
             batch.lines.clear()
         }
@@ -292,19 +422,42 @@ object DiscordRelay {
         }
         if (sb.isNotEmpty()) chunks.add(sb.toString())
         for (chunk in chunks) {
-            postOnce(url, whName, sender, chunk, allowRetry = true)
+            val payload = JSONObject()
+                .put("username", sender.ifBlank { "Azalea" }.take(80))
+                .put("content", chunk.take(2000))
+                .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+            if (avatarUrl.isNotBlank()) payload.put("avatar_url", avatarUrl)
+            postPayload(url, whName, payload.toString(), allowRetry = true)
         }
     }
 
-    private fun postOnce(url: String, whName: String, sender: String, content: String, allowRetry: Boolean): Pair<Boolean, String> {
-        val payload = JSONObject()
-            .put("username", sender.ifBlank { "Azalea" }.take(80))
-            .put("content", content.take(2000))
-            .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
-            .toString()
+    private fun sendEmbedAsync(
+        hook: DiscordWebhook,
+        sender: String,
+        authorName: String,
+        authorIconUrl: String,
+        color: Int,
+    ) {
+        val url = hook.url.trim()
+        val whName = hook.name.ifBlank { "webhook" }
+        exec.execute {
+            val author = JSONObject().put("name", authorName.take(256))
+            if (authorIconUrl.isNotBlank()) author.put("icon_url", authorIconUrl)
+            val embed = JSONObject()
+                .put("color", color)
+                .put("author", author)
+            val payload = JSONObject()
+                .put("username", sender.ifBlank { "Azalea" }.take(80))
+                .put("embeds", JSONArray().put(embed))
+                .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+            postPayload(url, whName, payload.toString(), allowRetry = true)
+        }
+    }
+
+    private fun postPayload(url: String, whName: String, payloadJson: String, allowRetry: Boolean): Pair<Boolean, String> {
         val req = Request.Builder()
             .url(url)
-            .post(payload.toRequestBody(JSON_TYPE))
+            .post(payloadJson.toRequestBody(JSON_TYPE))
             .build()
         return try {
             client.newCall(req).execute().use { resp ->
@@ -315,7 +468,7 @@ object DiscordRelay {
                     val sec = try { JSONObject(bodyStr).optDouble("retry_after", 1.5) } catch (_: Throwable) { 1.5 }
                     val waitMs = (sec * 1000.0).toLong().coerceIn(500L, 10_000L)
                     Thread.sleep(waitMs)
-                    postOnce(url, whName, sender, content, allowRetry = false)
+                    postPayload(url, whName, payloadJson, allowRetry = false)
                 } else {
                     Core.appLog("Discord [$whName]: gagal HTTP ${resp.code}")
                     false to "HTTP ${resp.code}"
@@ -335,8 +488,14 @@ object DiscordRelay {
         }
         val label = webhook.name.ifBlank { "webhook" }
         val srv = serverName.ifBlank { "Server" }
+        val sender = sanitizeWebhookUsername(Core.activeSession()?.account?.username ?: "Azalea", "Azalea")
         exec.execute {
-            val res = postOnce(url, label, "Azalea · $srv".take(80), "✅ Tes koneksi webhook **$label** berhasil ($srv).", allowRetry = false)
+            val payload = JSONObject()
+                .put("username", sender)
+                .put("content", "\u2705 Tes koneksi webhook **$label** berhasil ($srv).")
+                .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+                .toString()
+            val res = postPayload(url, label, payload, allowRetry = false)
             onResult(res.first, res.second)
         }
     }
