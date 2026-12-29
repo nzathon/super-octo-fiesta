@@ -1,7 +1,7 @@
 // Modul Player List: daftar pemain online (nama tampilan berwarna + ping + hash skin Mojang) ke tab Pemain aplikasi,
 // serta inisialisasi Storage quick-action (global & per-server) untuk dialog kartu pemain.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,74 @@ static LISTED: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static STORAGE_READY: AtomicBool = AtomicBool::new(false);
+static LAST_DIAG: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_CLEAR: Mutex<&'static str> = Mutex::new("none");
+static PKT_ADD: AtomicUsize = AtomicUsize::new(0);
+static PKT_UL_TRUE: AtomicUsize = AtomicUsize::new(0);
+static PKT_UL_FALSE: AtomicUsize = AtomicUsize::new(0);
+static PKT_ADD_NO_UL: AtomicUsize = AtomicUsize::new(0);
+static NPC_SKIP: AtomicUsize = AtomicUsize::new(0);
+
+fn reset_diag_counters(reason: &'static str) {
+    *LAST_CLEAR.lock().unwrap() = reason;
+    PKT_ADD.store(0, Ordering::Relaxed);
+    PKT_UL_TRUE.store(0, Ordering::Relaxed);
+    PKT_UL_FALSE.store(0, Ordering::Relaxed);
+    PKT_ADD_NO_UL.store(0, Ordering::Relaxed);
+    NPC_SKIP.store(0, Ordering::Relaxed);
+    *LAST_DIAG.lock().unwrap() = None;
+}
+
+fn maybe_log_diag(bot: &Client) {
+    let should = {
+        let mut g = LAST_DIAG.lock().unwrap();
+        match *g {
+            Some(t) if t.elapsed() < Duration::from_secs(10) => false,
+            _ => {
+                *g = Some(Instant::now());
+                true
+            }
+        }
+    };
+    if !should {
+        return;
+    }
+    let me_uuid = bot.uuid().to_string();
+    let (raw_players, self_in_players) = {
+        let g = PLAYERS.lock().unwrap();
+        match g.as_ref() {
+            Some(m) => (m.len(), m.contains_key(&me_uuid)),
+            None => (0, false),
+        }
+    };
+    let (listed_len, listed_true, listed_false, self_listed) = {
+        let l = LISTED.lock().unwrap();
+        match l.as_ref() {
+            Some(m) => {
+                let t = m.values().filter(|v| **v).count();
+                let f = m.len().saturating_sub(t);
+                (m.len(), t, f, format!("{:?}", m.get(&me_uuid).copied()))
+            }
+            None => (0, 0, 0, "None".to_string()),
+        }
+    };
+    let (tab_len, self_in_tab) = bot
+        .tab_list()
+        .ok()
+        .map(|t| (t.len(), t.get(&bot.uuid()).is_some()))
+        .unwrap_or((0, false));
+    let reason = *LAST_CLEAR.lock().unwrap();
+    if tab_len > 0 || raw_players > 0 || listed_len > 0 {
+        crate::log(format!(
+            "PL diag [{reason}]: raw={raw_players} selfP={self_in_players} listed={listed_len}(T={listed_true},F={listed_false}) selfL={self_listed} tab={tab_len} selfT={self_in_tab} pkt(add={},ulT={},ulF={},noUl={}) npcSkip={}",
+            PKT_ADD.load(Ordering::Relaxed),
+            PKT_UL_TRUE.load(Ordering::Relaxed),
+            PKT_UL_FALSE.load(Ordering::Relaxed),
+            PKT_ADD_NO_UL.load(Ordering::Relaxed),
+            NPC_SKIP.load(Ordering::Relaxed),
+        ));
+    }
+}
 
 pub fn def() -> Def {
     Def {
@@ -158,13 +226,24 @@ fn push() {
 
 pub fn on_packet(packet: &ClientboundGamePacket) {
     match packet {
-        ClientboundGamePacket::StartConfiguration(_) | ClientboundGamePacket::Login(_) => {
+        ClientboundGamePacket::StartConfiguration(_) => {
             if let Some(m) = PLAYERS.lock().unwrap().as_mut() {
                 m.clear();
             }
             if let Some(l) = LISTED.lock().unwrap().as_mut() {
                 l.clear();
             }
+            reset_diag_counters("StartCfg");
+            emit_now();
+        }
+        ClientboundGamePacket::Login(_) => {
+            if let Some(m) = PLAYERS.lock().unwrap().as_mut() {
+                m.clear();
+            }
+            if let Some(l) = LISTED.lock().unwrap().as_mut() {
+                l.clear();
+            }
+            reset_diag_counters("Login");
             emit_now();
         }
         ClientboundGamePacket::PlayerInfoUpdate(p) => {
@@ -174,11 +253,20 @@ pub fn on_packet(packet: &ClientboundGamePacket) {
                 let map = listed.get_or_insert_with(HashMap::new);
                 for entry in &p.entries {
                     let key = entry.profile.uuid.to_string();
+                    if p.actions.add_player {
+                        PKT_ADD.fetch_add(1, Ordering::Relaxed);
+                    }
                     if p.actions.update_listed {
+                        if entry.listed {
+                            PKT_UL_TRUE.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            PKT_UL_FALSE.fetch_add(1, Ordering::Relaxed);
+                        }
                         if map.insert(key, entry.listed) != Some(entry.listed) {
                             changed = true;
                         }
                     } else if p.actions.add_player {
+                        PKT_ADD_NO_UL.fetch_add(1, Ordering::Relaxed);
                         // Di MC 1.19.3+, entri tanpa update_listed bernilai listed=false (NPC).
                         map.entry(key).or_insert(false);
                     }
@@ -217,11 +305,28 @@ pub async fn on_event(_bot: &Client, event: &Event) {
             if !STORAGE_READY.load(Ordering::SeqCst) {
                 ensure_storage();
             }
+            let emitted_empty = {
+                let g = PLAYERS.lock().unwrap();
+                let l = LISTED.lock().unwrap();
+                g.as_ref()
+                    .map(|m| {
+                        !m.iter().any(|(id, v)| {
+                            let is_listed = l.as_ref().and_then(|lm| lm.get(id).copied()).unwrap_or(false);
+                            let name = v["name"].as_str().unwrap_or("");
+                            is_listed && !name.trim().is_empty() && !name.starts_with("CIT-")
+                        })
+                    })
+                    .unwrap_or(true)
+            };
+            if emitted_empty {
+                maybe_log_diag(_bot);
+            }
         }
         Event::AddPlayer(info) | Event::UpdatePlayer(info) => {
             let uuid_key = info.uuid.to_string();
             let name = info.profile.name.clone();
             if is_npc_uuid_or_name(info.uuid.as_bytes(), &name) {
+                NPC_SKIP.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             let hash = info
