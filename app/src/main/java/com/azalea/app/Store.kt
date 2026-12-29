@@ -26,6 +26,7 @@ data class DiscordWebhook(
     val enabled: Boolean = true,
     val sendStatus: Boolean = true,
     val sendChat: Boolean = true,
+    val sendShowItems: Boolean = true,
     val sendJoinLeave: Boolean = false,
     val joinLeaveFilter: String = "",
     val onlyWhenUnblocked: Boolean = true,
@@ -279,6 +280,7 @@ object Store {
                     enabled = o.optBoolean("enabled", true),
                     sendStatus = o.optBoolean("send_status", true),
                     sendChat = o.optBoolean("send_chat", true),
+                    sendShowItems = o.optBoolean("send_show_items", true),
                     sendJoinLeave = o.optBoolean("send_join_leave", false),
                     joinLeaveFilter = o.optString("join_leave_filter"),
                     onlyWhenUnblocked = o.optBoolean("only_unblocked", true),
@@ -300,6 +302,7 @@ object Store {
                     .put("enabled", w.enabled)
                     .put("send_status", w.sendStatus)
                     .put("send_chat", w.sendChat)
+                    .put("send_show_items", w.sendShowItems)
                     .put("send_join_leave", w.sendJoinLeave)
                     .put("join_leave_filter", w.joinLeaveFilter)
                     .put("only_unblocked", w.onlyWhenUnblocked)

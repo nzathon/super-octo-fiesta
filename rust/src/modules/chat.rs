@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use azalea::chat::click_event::ClickEvent;
+use azalea::chat::hover_event::{HoverEvent, ShowItemInfo};
 use azalea::chat::style::{Ansi as ChatAnsi, ChatFormatting, Style as ChatStyle, TextColor};
 use azalea::chat::translatable_component::{PrimitiveOrComponent, TranslatableComponent};
 use azalea::chat::{FormattedText, DEFAULT_STYLE};
@@ -1091,6 +1092,155 @@ fn collect_click_commands(ft: &FormattedText, out: &mut Vec<(String, bool)>) {
     }
 }
 
+fn first_text_color(ft: &FormattedText) -> Option<u32> {
+    let base = ft.get_base();
+    if let Some(c) = &base.style.color {
+        return Some(c.value);
+    }
+    if let FormattedText::Translatable(c) = ft {
+        for arg in &c.args {
+            if let PrimitiveOrComponent::FormattedText(aft) = arg {
+                if let Some(col) = first_text_color(aft) {
+                    return Some(col);
+                }
+            }
+        }
+    }
+    for sib in &base.siblings {
+        if let Some(col) = first_text_color(sib) {
+            return Some(col);
+        }
+    }
+    None
+}
+
+fn rarity_color_rgb(rarity: Option<&str>) -> u32 {
+    match rarity.unwrap_or("common").to_ascii_lowercase().as_str() {
+        "uncommon" => 0xFFFF55,
+        "rare" => 0x55FFFF,
+        "epic" => 0xFF55FF,
+        _ => 0xFFFFFF,
+    }
+}
+
+fn roman_numeral(n: i32) -> String {
+    match n {
+        1 => "I".into(),
+        2 => "II".into(),
+        3 => "III".into(),
+        4 => "IV".into(),
+        5 => "V".into(),
+        6 => "VI".into(),
+        7 => "VII".into(),
+        8 => "VIII".into(),
+        9 => "IX".into(),
+        10 => "X".into(),
+        _ => n.to_string(),
+    }
+}
+
+fn pretty_enchant_name(id: &str, lvl: i32) -> String {
+    let short = id.strip_prefix("minecraft:").unwrap_or(id);
+    let mut words = Vec::new();
+    for part in short.split('_') {
+        if part.is_empty() {
+            continue;
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            let mut w = first.to_uppercase().to_string();
+            w.push_str(chars.as_str());
+            words.push(w);
+        }
+    }
+    let name = words.join(" ");
+    if lvl > 1 {
+        format!("{name} {}", roman_numeral(lvl))
+    } else {
+        name
+    }
+}
+
+fn show_item_to_json(item: &ShowItemInfo) -> Value {
+    let name_ansi = item
+        .name
+        .as_ref()
+        .map(|n| formatted_to_ansi(n))
+        .unwrap_or_default();
+    let name_plain = item
+        .name
+        .as_ref()
+        .map(|n| strip_legacy_plain(&n.to_string()))
+        .unwrap_or_default();
+    let color = item
+        .name
+        .as_ref()
+        .and_then(|n| first_text_color(n))
+        .unwrap_or_else(|| rarity_color_rgb(item.rarity.as_deref()));
+    let lore: Vec<String> = item
+        .lore
+        .iter()
+        .take(24)
+        .map(|l| formatted_to_ansi(l))
+        .collect();
+    let enchants: Vec<String> = item
+        .enchantments
+        .iter()
+        .take(16)
+        .map(|(k, v)| pretty_enchant_name(k, *v))
+        .collect();
+    let mut obj = json!({
+        "id": item.id,
+        "count": item.count,
+        "name": name_ansi,
+        "name_plain": name_plain,
+        "color": color,
+        "lore": lore,
+        "enchants": enchants,
+        "rarity": item.rarity.clone().unwrap_or_default(),
+        "comp_count": item.comp_count,
+    });
+    if let Some(d) = item.damage {
+        obj["damage"] = json!(d);
+    }
+    if let Some(md) = item.max_damage {
+        obj["max_damage"] = json!(md);
+    }
+    obj
+}
+
+fn collect_hover_items(ft: &FormattedText, out: &mut Vec<Value>, seen: &mut HashSet<String>) {
+    if out.len() >= 4 {
+        return;
+    }
+    let base = ft.get_base();
+    if let Some(HoverEvent::ShowItem { item }) = &base.style.hover_event {
+        let key = format!(
+            "{}|{}|{}|{}",
+            item.id,
+            item.count,
+            item.name.as_ref().map(|n| n.to_string()).unwrap_or_default(),
+            item.comp_count
+        );
+        if seen.insert(key) {
+            out.push(show_item_to_json(item));
+            if out.len() >= 4 {
+                return;
+            }
+        }
+    }
+    if let FormattedText::Translatable(c) = ft {
+        for arg in &c.args {
+            if let PrimitiveOrComponent::FormattedText(aft) = arg {
+                collect_hover_items(aft, out, seen);
+            }
+        }
+    }
+    for sib in &base.siblings {
+        collect_hover_items(sib, out, seen);
+    }
+}
+
 pub async fn on_event(bot: &Client, event: &Event) {
     match event {
         Event::Login => {
@@ -1132,6 +1282,9 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 }
                 let mut click_cmds = Vec::new();
                 collect_click_commands(&msg, &mut click_cmds);
+                let mut hover_items = Vec::new();
+                let mut seen_items = HashSet::new();
+                collect_hover_items(&msg, &mut hover_items, &mut seen_items);
                 let mut out_obj = json!({"t": "chat", "v": t});
                 if blocked {
                     out_obj["blocked"] = json!(true);
@@ -1143,6 +1296,9 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         .map(|(cmd, run)| json!({"cmd": cmd, "run": run}))
                         .collect();
                     out_obj["cmds"] = json!(cmds_json);
+                }
+                if !hover_items.is_empty() {
+                    out_obj["items"] = json!(hover_items);
                 }
                 crate::out(out_obj);
             }

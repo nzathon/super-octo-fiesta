@@ -600,8 +600,9 @@ impl simdnbt::Deserialize for Style {
         let strikethrough = get_in_compound(&compound, "strikethrough").ok();
         let obfuscated = get_in_compound(&compound, "obfuscated").ok();
         let click_event = get_in_compound(&compound, "click_event").ok();
-        // TODO
-        // let hover_event = get_in_compound(&compound, "hover_event")?;
+        let hover_event = get_in_compound::<HoverEvent>(&compound, "hover_event")
+            .or_else(|_| get_in_compound::<HoverEvent>(&compound, "hoverEvent"))
+            .ok();
         let insertion = get_in_compound(&compound, "insertion").ok();
         let font = get_in_compound(&compound, "font").ok();
         Ok(Style {
@@ -613,7 +614,7 @@ impl simdnbt::Deserialize for Style {
             strikethrough,
             obfuscated,
             click_event,
-            hover_event: None,
+            hover_event,
             insertion,
             font,
         })

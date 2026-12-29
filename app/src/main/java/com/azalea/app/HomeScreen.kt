@@ -811,6 +811,7 @@ private fun WebhookEditorDialog(
     var enabled by remember(initial) { mutableStateOf(initial?.enabled ?: true) }
     var sendStatus by remember(initial) { mutableStateOf(initial?.sendStatus ?: true) }
     var sendChat by remember(initial) { mutableStateOf(initial?.sendChat ?: true) }
+    var sendShowItems by remember(initial) { mutableStateOf(initial?.sendShowItems ?: true) }
     var sendJoinLeave by remember(initial) { mutableStateOf(initial?.sendJoinLeave ?: false) }
     var joinLeaveFilter by remember(initial) { mutableStateOf(initial?.joinLeaveFilter ?: "") }
     var onlyUnblocked by remember(initial) { mutableStateOf(initial?.onlyWhenUnblocked ?: true) }
@@ -877,6 +878,10 @@ private fun WebhookEditorDialog(
                     Switch(checked = sendChat, onCheckedChange = { sendChat = it })
                 }
                 if (sendChat) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Preview item (show_item embed)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = sendShowItems, onCheckedChange = { sendShowItems = it })
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Ikuti blacklist chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = onlyUnblocked, onCheckedChange = { onlyUnblocked = it })
@@ -964,6 +969,7 @@ private fun WebhookEditorDialog(
                             enabled = enabled,
                             sendStatus = sendStatus,
                             sendChat = sendChat,
+                            sendShowItems = sendShowItems,
                             sendJoinLeave = sendJoinLeave,
                             joinLeaveFilter = joinLeaveFilter.trim(),
                             onlyWhenUnblocked = onlyUnblocked,

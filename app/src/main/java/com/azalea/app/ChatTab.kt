@@ -58,7 +58,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -389,6 +396,7 @@ internal fun ChatTab(session: BotSession, online: Boolean, serverKey: String, te
         }
 
         var selectedChatId by remember { mutableStateOf<Long?>(null) }
+        var previewItem by remember { mutableStateOf<ChatItem?>(null) }
         var copiedChatId by remember { mutableStateOf<Long?>(null) }
         val ctx = LocalContext.current
 
@@ -500,6 +508,18 @@ internal fun ChatTab(session: BotSession, online: Boolean, serverKey: String, te
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                            if (chatLine.items.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    for (item in chatLine.items) {
+                                        ChatItemChip(item = item, onClick = { previewItem = item })
+                                    }
+                                }
+                            }
                             if (toggled) {
                                 Spacer(Modifier.height(6.dp))
                                 FlowRow(
@@ -594,6 +614,9 @@ internal fun ChatTab(session: BotSession, online: Boolean, serverKey: String, te
         }
         if (showQuickEditor) {
             QuickCmdEditorDialog(onDismiss = { showQuickEditor = false })
+        }
+        previewItem?.let { item ->
+            ItemPreviewDialog(item = item, onDismiss = { previewItem = null })
         }
 
         // Command suggestion vertikal (atas ke bawah seperti chat Minecraft asli)
@@ -2367,6 +2390,154 @@ private fun ChatBlacklistRuleRow(
                 Icon(AzaleaIcons.Close, contentDescription = "Hapus", modifier = Modifier.size(14.dp), tint = AzaleaPalette.Danger)
             }
             Switch(checked = rule.enabled, onCheckedChange = onToggle)
+        }
+    }
+}
+
+@Composable
+private fun ItemIconThumb(itemId: String, sizeDp: androidx.compose.ui.unit.Dp) {
+    val ctx = LocalContext.current
+    var img by remember(itemId) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(itemId) {
+        img = ItemTooltipRenderer.loadItemIcon(ctx, itemId)
+    }
+    val bmp = img
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = itemId,
+            contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.None,
+            modifier = Modifier.size(sizeDp),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(sizeDp)
+                .background(Color(0xFF28007F).copy(alpha = 0.35f), RoundedCornerShape(4.dp)),
+        )
+    }
+}
+
+@Composable
+private fun ChatItemChip(item: ChatItem, onClick: () -> Unit) {
+    val accent = Color((0xFF shl 24) or ((item.color ?: ItemTooltipRenderer.rarityColor(item.rarity)) and 0xFFFFFF))
+    val title = remember(item) { ItemTooltipRenderer.displayTitle(item) }
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF100010),
+        border = BorderStroke(1.dp, Color(0xFF5000FF).copy(alpha = 0.7f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ItemIconThumb(item.id, 18.dp)
+            Text(
+                text = title,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = accent,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ItemPreviewDialog(item: ChatItem, onDismiss: () -> Unit) {
+    val titleColor = (0xFF shl 24) or ((item.color ?: ItemTooltipRenderer.rarityColor(item.rarity)) and 0xFFFFFF)
+    val titleAnnotated = remember(item) {
+        val base = item.nameAnsi.ifBlank { ItemTooltipRenderer.humanizeItemId(item.id) }
+        val suffix = if (item.count > 1) " \u001B[37m×${item.count}" else ""
+        Ansi.annotated(base + suffix)
+    }
+    val lorePlainJoined = remember(item) {
+        item.loreAnsi.joinToString("\n") { Ansi.strip(it).lowercase(Locale.ROOT) }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xF5100010.toInt()),
+            border = BorderStroke(
+                2.dp,
+                Brush.verticalGradient(listOf(Color(0xFF5000FF), Color(0xFF28007F))),
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = titleAnnotated,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        color = Color(titleColor),
+                        modifier = Modifier.weight(1f),
+                    )
+                    ItemIconThumb(item.id, 44.dp)
+                }
+                for (e in item.enchants) {
+                    if (!lorePlainJoined.contains(e.lowercase(Locale.ROOT))) {
+                        Text(
+                            text = e,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFFAAAAAA),
+                        )
+                    }
+                }
+                if (item.loreAnsi.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    for (l in item.loreAnsi) {
+                        Text(
+                            text = remember(l) { Ansi.annotated(l) },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFFAA00AA),
+                        )
+                    }
+                }
+                if (item.maxDamage > 0) {
+                    val rem = (item.maxDamage - item.damage).coerceAtLeast(0)
+                    Text(
+                        text = "Durability: $rem / ${item.maxDamage}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Color(0xFFFFFFFF),
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (item.id.contains(':')) item.id else "minecraft:${item.id}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = Color(0xFF555555),
+                )
+                if (item.compCount > 0) {
+                    Text(
+                        text = "Components: ${item.compCount}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Color(0xFF555555),
+                    )
+                }
+            }
         }
     }
 }

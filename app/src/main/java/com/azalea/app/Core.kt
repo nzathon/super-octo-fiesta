@@ -20,7 +20,27 @@ data class PlayerRow(val id: String, val name: String, val display: String, val 
 
 data class ChatQuickCmd(val cmd: String, val run: Boolean = false)
 
-data class ChatLine(val id: Long, val text: String, val cmds: List<ChatQuickCmd> = emptyList(), val timeMs: Long = System.currentTimeMillis())
+data class ChatItem(
+    val id: String,
+    val count: Int = 1,
+    val nameAnsi: String = "",
+    val namePlain: String = "",
+    val color: Int? = null,
+    val loreAnsi: List<String> = emptyList(),
+    val enchants: List<String> = emptyList(),
+    val rarity: String = "",
+    val damage: Int = 0,
+    val maxDamage: Int = 0,
+    val compCount: Int = 0,
+)
+
+data class ChatLine(
+    val id: Long,
+    val text: String,
+    val cmds: List<ChatQuickCmd> = emptyList(),
+    val timeMs: Long = System.currentTimeMillis(),
+    val items: List<ChatItem> = emptyList(),
+)
 
 data class TabSuggestion(val text: String, val tip: String? = null)
 
@@ -86,8 +106,8 @@ class BotSession(
         synchronized(logs) { logs.value = (logs.value + "$stamp $text").takeLast(400) }
     }
 
-    private fun addChat(text: String, cmds: List<ChatQuickCmd>) {
-        val line = ChatLine(chatSeq.incrementAndGet(), text, cmds)
+    private fun addChat(text: String, cmds: List<ChatQuickCmd>, items: List<ChatItem> = emptyList()) {
+        val line = ChatLine(chatSeq.incrementAndGet(), text, cmds, items = items)
         synchronized(chat) { chat.value = (chat.value + line).takeLast(500) }
     }
 
@@ -407,9 +427,36 @@ class BotSession(
                             val cmd = item.optString("cmd").trim()
                             if (cmd.isEmpty()) null else ChatQuickCmd(cmd, item.optBoolean("run", false))
                         }
-                        addChat(t, cmds)
+                        val itemArr = o.optJSONArray("items")
+                        val items = (0 until (itemArr?.length() ?: 0)).mapNotNull { i ->
+                            val itObj = itemArr?.optJSONObject(i) ?: return@mapNotNull null
+                            val idStr = itObj.optString("id").trim()
+                            if (idStr.isEmpty()) return@mapNotNull null
+                            val loreArr = itObj.optJSONArray("lore")
+                            val loreList = (0 until (loreArr?.length() ?: 0)).map { j ->
+                                loreArr?.optString(j).orEmpty()
+                            }
+                            val enchArr = itObj.optJSONArray("enchants")
+                            val enchList = (0 until (enchArr?.length() ?: 0)).mapNotNull { j ->
+                                enchArr?.optString(j)?.trim()?.takeIf { it.isNotEmpty() }
+                            }
+                            ChatItem(
+                                id = idStr,
+                                count = itObj.optInt("count", 1).coerceAtLeast(1),
+                                nameAnsi = itObj.optString("name"),
+                                namePlain = itObj.optString("name_plain"),
+                                color = if (itObj.has("color")) itObj.optInt("color") else null,
+                                loreAnsi = loreList,
+                                enchants = enchList,
+                                rarity = itObj.optString("rarity"),
+                                damage = itObj.optInt("damage", 0),
+                                maxDamage = itObj.optInt("max_damage", 0),
+                                compCount = itObj.optInt("comp_count", 0),
+                            )
+                        }
+                        addChat(t, cmds, items)
                         if (!blocked) addLog(t)
-                        DiscordRelay.onChat(this, t, blocked)
+                        DiscordRelay.onChat(this, t, blocked, items)
                         AiChat.onChat(this, t, blocked)
                     }
                     "notify" -> {

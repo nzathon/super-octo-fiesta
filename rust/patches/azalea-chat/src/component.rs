@@ -462,7 +462,7 @@ impl FormattedText {
     fn from_nbt_string(s: &simdnbt::Mutf8Str) -> Self {
         FormattedText::from(s)
     }
-    fn from_nbt_list(list: simdnbt::borrow::NbtList) -> Option<FormattedText> {
+    pub(crate) fn from_nbt_list(list: simdnbt::borrow::NbtList) -> Option<FormattedText> {
         use tracing::debug;
 
         if list.empty() {

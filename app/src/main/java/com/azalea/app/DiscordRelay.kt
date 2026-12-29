@@ -1,6 +1,7 @@
 package com.azalea.app
 
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -334,7 +335,7 @@ object DiscordRelay {
         }
     }
 
-    fun onChat(session: BotSession, rawText: String, blocked: Boolean) {
+    fun onChat(session: BotSession, rawText: String, blocked: Boolean, items: List<ChatItem> = emptyList()) {
         if (!isOwner(session)) return
         val hooks = resolveWebhooks(session).filter { it.sendChat }
         if (hooks.isEmpty()) return
@@ -349,7 +350,13 @@ object DiscordRelay {
 
             val whitelist = h.filters.filter { it.type == "whitelist" && it.pattern.isNotBlank() }
             if (whitelist.isEmpty()) {
-                enqueue(h, defaultSender, "", clean, immediate = false)
+                val sendItems = h.sendShowItems && items.isNotEmpty()
+                enqueue(h, defaultSender, "", clean, immediate = sendItems)
+                if (sendItems) {
+                    for (it in items.take(2)) {
+                        sendItemEmbedAsync(h, defaultSender, "", it)
+                    }
+                }
                 continue
             }
 
@@ -385,7 +392,13 @@ object DiscordRelay {
                     outAvatar = sanitizeAvatarUrl(matchedRule.customAvatarUrl)
                 }
             }
-            enqueue(h, outSender, outAvatar, outContent, immediate = false)
+            val sendItems = h.sendShowItems && items.isNotEmpty()
+            enqueue(h, outSender, outAvatar, outContent, immediate = sendItems)
+            if (sendItems) {
+                for (it in items.take(2)) {
+                    sendItemEmbedAsync(h, outSender, outAvatar, it)
+                }
+            }
         }
     }
 
@@ -482,6 +495,87 @@ object DiscordRelay {
                 .put("embeds", JSONArray().put(embed))
                 .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
             postPayload(url, whName, payload.toString(), allowRetry = true)
+        }
+    }
+
+    private fun sendItemEmbedAsync(
+        hook: DiscordWebhook,
+        sender: String,
+        avatarUrl: String,
+        item: ChatItem,
+    ) {
+        val url = hook.url.trim()
+        val whName = hook.name.ifBlank { "webhook" }
+        exec.execute {
+            val title = ItemTooltipRenderer.displayTitle(item).take(256)
+            val color = (item.color ?: ItemTooltipRenderer.rarityColor(item.rarity)) and 0xFFFFFF
+            val iconUrl = ItemTooltipRenderer.itemIconUrl(item.id)
+            val authorName = "$sender's Item".take(256)
+            val author = JSONObject().put("name", authorName)
+            if (avatarUrl.isNotBlank()) author.put("icon_url", avatarUrl)
+            val embed = JSONObject()
+                .put("color", color)
+                .put("author", author)
+                .put("title", title)
+            if (iconUrl.isNotBlank()) {
+                embed.put("thumbnail", JSONObject().put("url", iconUrl))
+            }
+            val png = ItemTooltipRenderer.renderPng(item)
+            if (png != null && png.isNotEmpty()) {
+                embed.put("image", JSONObject().put("url", "attachment://tooltip.png"))
+                val payload = JSONObject()
+                    .put("username", sender.ifBlank { "Azalea" }.take(80))
+                    .put("embeds", JSONArray().put(embed))
+                    .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+                if (avatarUrl.isNotBlank()) payload.put("avatar_url", avatarUrl)
+                postMultipart(url, whName, payload.toString(), "tooltip.png", png, allowRetry = true)
+            } else {
+                embed.put("description", ItemTooltipRenderer.fallbackMarkdown(item))
+                val payload = JSONObject()
+                    .put("username", sender.ifBlank { "Azalea" }.take(80))
+                    .put("embeds", JSONArray().put(embed))
+                    .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
+                if (avatarUrl.isNotBlank()) payload.put("avatar_url", avatarUrl)
+                postPayload(url, whName, payload.toString(), allowRetry = true)
+            }
+        }
+    }
+
+    private fun postMultipart(
+        url: String,
+        whName: String,
+        payloadJson: String,
+        fileName: String,
+        pngBytes: ByteArray,
+        allowRetry: Boolean,
+    ): Pair<Boolean, String> {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("payload_json", null, payloadJson.toRequestBody(JSON_TYPE))
+            .addFormDataPart("files[0]", fileName, pngBytes.toRequestBody("image/png".toMediaType()))
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .post(body)
+            .build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    true to "OK"
+                } else if (resp.code == 429 && allowRetry) {
+                    val bodyStr = try { resp.body?.string().orEmpty() } catch (_: Throwable) { "" }
+                    val sec = try { JSONObject(bodyStr).optDouble("retry_after", 1.5) } catch (_: Throwable) { 1.5 }
+                    val waitMs = (sec * 1000.0).toLong().coerceIn(500L, 10_000L)
+                    Thread.sleep(waitMs)
+                    postMultipart(url, whName, payloadJson, fileName, pngBytes, allowRetry = false)
+                } else {
+                    Core.appLog("Discord [$whName]: gagal item HTTP ${resp.code}")
+                    false to "HTTP ${resp.code}"
+                }
+            }
+        } catch (e: Throwable) {
+            Core.appLog("Discord [$whName]: ${e.javaClass.simpleName}")
+            false to (e.javaClass.simpleName)
         }
     }
 
