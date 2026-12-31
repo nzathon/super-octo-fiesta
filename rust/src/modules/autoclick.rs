@@ -1,16 +1,18 @@
 // Modul Auto klik: tahan klik kiri (hancurkan blok yang sedang dilihat) dan/atau klik kanan berulang (pakai item).
 // API (source azalea 0.16.0+mc26.2, client_impl/mining.rs dan interact.rs):
 // - Client::left_click_mine(enabled: bool): bot menggali blok yang dilihat selama masih terjangkau.
-// - Client::start_mining(pos: BlockPos): pemicu ulang jika LeftClickMine belum mulai menggali.
+// - Client::start_mining(pos: BlockPos): pemicu ulang jika LeftClickMine belum mulai menggali atau raycast meleset.
 // - Client::hit_result(): cek apakah crosshair mengenai blok, entitas, atau kosong (miss).
 // - Client::start_use_item(): klik kanan sekali.
-// Dilengkapi reset paket StartConfiguration/Login/Respawn dan log diagnosa terbatas (anti-spam).
+// Dilengkapi reset paket StartConfiguration/Login/Respawn, diagnosa raycast world, dan fallback gali blok solid.
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use azalea::core::game_type::GameMode;
 use azalea::core::position::BlockPos;
+use azalea::entity::dimensions::EntityDimensions;
+use azalea::entity::Attributes;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use serde_json::json;
@@ -64,10 +66,13 @@ pub fn on_packet(packet: &ClientboundGamePacket) {
     }
 }
 
+fn dir_values(bot: &Client) -> Option<(f32, f32)> {
+    bot.direction().ok().map(|d| (d.y_rot(), d.x_rot()))
+}
+
 fn dir_label(bot: &Client) -> String {
-    bot.direction()
-        .ok()
-        .map(|d| format!("{:.1},{:.1}", d.y_rot(), d.x_rot()))
+    dir_values(bot)
+        .map(|(y, x)| format!("{y:.1},{x:.1}"))
         .unwrap_or_else(|| "?".into())
 }
 
@@ -108,6 +113,114 @@ fn target_label(t: &TargetInfo) -> String {
         TargetInfo::Miss => "kosong/miss (tidak ada blok terjangkau)".into(),
         TargetInfo::Unavailable => "belum siap".into(),
     }
+}
+
+struct RayProbe {
+    summary: String,
+    first_solid: Option<(BlockPos, String)>,
+}
+
+fn short_block_name(state: azalea::block::BlockState) -> String {
+    let s = format!("{:?}", state.as_block_kind()).to_lowercase();
+    s
+}
+
+fn probe_look_ray(bot: &Client) -> Option<RayProbe> {
+    let pos = bot.position().ok()?;
+    let (yaw, pitch) = dir_values(bot)?;
+    let world_arc = bot.world().ok()?;
+    let world = world_arc.read();
+    let eye_h = bot
+        .component::<EntityDimensions>()
+        .ok()
+        .map(|d| d.eye_height as f64)
+        .unwrap_or(1.62);
+    let range = bot
+        .component::<Attributes>()
+        .ok()
+        .map(|a| a.block_interaction_range.calculate())
+        .unwrap_or(4.5)
+        .clamp(1.0, 6.0);
+
+    let y_rad = (-yaw as f64).to_radians();
+    let x_rad = (pitch as f64).to_radians();
+    let dx = y_rad.sin() * x_rad.cos();
+    let dy = -x_rad.sin();
+    let dz = y_rad.cos() * x_rad.cos();
+
+    let eye_x = pos.x;
+    let eye_y = pos.y + eye_h;
+    let eye_z = pos.z;
+
+    let mut samples: Vec<String> = Vec::new();
+    let mut last_bp: Option<BlockPos> = None;
+    let mut first_solid: Option<(BlockPos, String)> = None;
+
+    let steps = (range / 0.25).ceil() as i32;
+    for i in 1..=steps {
+        let dist = (i as f64) * 0.25;
+        if dist > range {
+            break;
+        }
+        let bp = BlockPos::new(
+            (eye_x + dx * dist).floor() as i32,
+            (eye_y + dy * dist).floor() as i32,
+            (eye_z + dz * dist).floor() as i32,
+        );
+        if last_bp == Some(bp) {
+            continue;
+        }
+        last_bp = Some(bp);
+        match world.get_block_state(bp) {
+            Some(st) => {
+                let nm = short_block_name(st);
+                let is_fluid = nm == "water" || nm == "lava";
+                if samples.len() < 5 {
+                    samples.push(format!("{dist:.2}m={nm}"));
+                }
+                if first_solid.is_none() && !st.is_air() && !is_fluid && nm != "cave_air" && nm != "void_air" {
+                    first_solid = Some((bp, nm));
+                    break;
+                }
+            }
+            None => {
+                if samples.len() < 5 {
+                    samples.push(format!("{dist:.2}m=unloaded"));
+                }
+            }
+        }
+    }
+
+    // Cek juga tepat di depan posisi kaki (y+0.5) & dada/mata (y+1.5) pada jarak 1m (tanpa pitch)
+    let hx = y_rad.sin();
+    let hz = y_rad.cos();
+    let feet_bp = BlockPos::new(
+        (pos.x + hx).floor() as i32,
+        (pos.y + 0.5).floor() as i32,
+        (pos.z + hz).floor() as i32,
+    );
+    let head_bp = BlockPos::new(
+        (pos.x + hx).floor() as i32,
+        (pos.y + 1.5).floor() as i32,
+        (pos.z + hz).floor() as i32,
+    );
+    let feet_nm = world
+        .get_block_state(feet_bp)
+        .map(short_block_name)
+        .unwrap_or_else(|| "unloaded".into());
+    let head_nm = world
+        .get_block_state(head_bp)
+        .map(short_block_name)
+        .unwrap_or_else(|| "unloaded".into());
+
+    let summary = format!(
+        "pos=({:.1},{:.1},{:.1}) eye={eye_h:.2} range={range:.1} ray=[{}] depan=(kaki:{feet_nm},kepala:{head_nm})",
+        pos.x,
+        pos.y,
+        pos.z,
+        samples.join(",")
+    );
+    Some(RayProbe { summary, first_solid })
 }
 
 fn diag_due(slot: &Mutex<Option<Instant>>, interval_ms: u64) -> bool {
@@ -174,12 +287,21 @@ pub async fn on_event(bot: &Client, event: &Event) {
             let target = target_of(bot);
             let dir = dir_label(bot);
             *LAST_DIAG.lock().unwrap() = Some(Instant::now());
-            crate::log(format!(
-                "klik kiri: aktif | mode={} | arah={} | target={}",
-                mode_label(mode),
-                dir,
-                target_label(&target)
-            ));
+            if matches!(target, TargetInfo::Miss) {
+                let extra = probe_look_ray(bot)
+                    .map(|r| format!(" | {}", r.summary))
+                    .unwrap_or_default();
+                crate::log(format!(
+                    "klik kiri: aktif | mode={} | arah={dir} | target=miss{extra}",
+                    mode_label(mode)
+                ));
+            } else {
+                crate::log(format!(
+                    "klik kiri: aktif | mode={} | arah={dir} | target={}",
+                    mode_label(mode),
+                    target_label(&target)
+                ));
+            }
         } else if pause_reason.is_none() {
             crate::log("klik kiri: mati");
         }
@@ -216,8 +338,8 @@ pub async fn on_event(bot: &Client, event: &Event) {
                             bot.start_mining(p);
                             let dir = dir_label(bot);
                             crate::log(format!(
-                                "klik kiri: pemicu ulang gali blok ({},{},{}) | mode={} | arah={}",
-                                p.x, p.y, p.z, mode_label(mode), dir
+                                "klik kiri: pemicu ulang gali blok ({},{},{}) | mode={} | arah={dir}",
+                                p.x, p.y, p.z, mode_label(mode)
                             ));
                         }
                     }
@@ -230,10 +352,26 @@ pub async fn on_event(bot: &Client, event: &Event) {
                         }
                     }
                     TargetInfo::Miss => {
-                        if idle >= 20 && diag_due(&LAST_DIAG, 6000) {
+                        if let Some(probe) = probe_look_ray(bot) {
+                            if let Some((bp, nm)) = probe.first_solid {
+                                if idle >= 8 && diag_due(&LAST_NUDGE, 3000) {
+                                    bot.start_mining(bp);
+                                    crate::log(format!(
+                                        "klik kiri: fallback gali {nm} ({},{},{}) [hit_result miss]",
+                                        bp.x, bp.y, bp.z
+                                    ));
+                                }
+                            } else if idle >= 20 && diag_due(&LAST_DIAG, 6000) {
+                                let dir = dir_label(bot);
+                                crate::log(format!(
+                                    "klik kiri: miss arah={dir} | {}",
+                                    probe.summary
+                                ));
+                            }
+                        } else if idle >= 20 && diag_due(&LAST_DIAG, 6000) {
                             let dir = dir_label(bot);
                             crate::log(format!(
-                                "klik kiri: tidak ada blok terjangkau di arah {dir} (atur arah di tab Monitor)"
+                                "klik kiri: tidak ada blok terjangkau di arah {dir}"
                             ));
                         }
                     }
