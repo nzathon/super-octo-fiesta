@@ -66,7 +66,7 @@ pub fn on_packet(packet: &ClientboundGamePacket) {
 
 fn dir_label(bot: &Client) -> String {
     bot.direction()
-        .soft()
+        .ok()
         .map(|d| format!("{:.1},{:.1}", d.y_rot(), d.x_rot()))
         .unwrap_or_else(|| "?".into())
 }
