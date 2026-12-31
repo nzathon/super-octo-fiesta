@@ -1,0 +1,28 @@
+[package]
+name = "azalea-core"
+description = "Miscellaneous things in Azalea."
+version = "0.16.0+mc26.2"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/azalea-rs/azalea"
+
+[dependencies]
+azalea-buf = { git = "https://github.com/azalea-rs/azalea", rev = "5454215a0cb5ebf5b77bb6a25e0953a0e02a5fc7", default-features = false }
+azalea-registry = { git = "https://github.com/azalea-rs/azalea", rev = "5454215a0cb5ebf5b77bb6a25e0953a0e02a5fc7", default-features = false }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["multi_threaded"], optional = true }
+serde = { version = "1.0.229", optional = true }
+nohash-hasher = "0.2.0"
+num-traits = "0.2.19"
+simdnbt = "0.10.0"
+tracing = "0.1.44"
+azalea-chat = { git = "https://github.com/azalea-rs/azalea", rev = "5454215a0cb5ebf5b77bb6a25e0953a0e02a5fc7", default-features = false, features = ["simdnbt"] }
+indexmap = "2.14.2"
+crc32c = "0.6.9"
+thiserror = "2.0.21"
+uuid = "1.29.1"
+derive_more = { version = "2.1.1", features = ["deref", "deref_mut"] }
+
+[features]
+bevy_ecs = ["dep:bevy_ecs"]
+serde = ["dep:serde", "azalea-registry/serde"]
+strict_registry = []

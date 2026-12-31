@@ -96,7 +96,11 @@ fn resolve_dim_info(bot: &Client, p: &azalea::protocol::packets::common::CommonP
         .map(|w| {
             let wr = w.read();
             match p.dimension_type(&wr.registries) {
-                Some((_, d)) => format!("{}/{}", d.height, d.min_y),
+                Some((dt_id, d)) => {
+                    let s = dt_id.to_string();
+                    let short_dt = s.strip_prefix("minecraft:").unwrap_or(&s);
+                    format!("{short_dt}:{}/{}", d.height, d.min_y)
+                }
                 None => "unresolved".into(),
             }
         })
@@ -266,9 +270,22 @@ fn chunk_summary(bot: &Client) -> String {
                     )
                 })
                 .unwrap_or_else(|| "?".into());
+            let dts: Vec<String> = shared
+                .registries
+                .dimension_type
+                .map
+                .iter()
+                .map(|(k, v)| {
+                    let s = k.to_string();
+                    let sn = s.strip_prefix("minecraft:").unwrap_or(&s);
+                    format!("{sn}:{}/{}", v.height, v.min_y)
+                })
+                .collect();
             format!(
-                "w=(h={h},m={min_y}) partial=({},{},vr={vr},n={partial_n}) shared=(n={shared_n}) here={here_info}",
-                vc.x, vc.z
+                "w=(h={h},m={min_y}) dts=[{}] partial=({},{},vr={vr},n={partial_n}) shared=(n={shared_n}) here={here_info}",
+                dts.join(","),
+                vc.x,
+                vc.z
             )
         })
         .unwrap_or_else(|_| "wh=?".into());

@@ -24,3 +24,4 @@ lto = "thin"
 
 [patch."https://github.com/azalea-rs/azalea"]
 azalea-chat = { path = "patches/azalea-chat" }
+azalea-core = { path = "patches/azalea-core" }
