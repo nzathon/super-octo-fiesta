@@ -106,7 +106,7 @@ async fn handle(bot: Client, event: Event, _state: State) -> anyhow::Result<()> 
         }
         modules::autofishsneak::on_packet(&bot, packet);
         modules::autoeat::on_packet(&bot, packet);
-        modules::autoclick::on_packet(packet);
+        modules::autoclick::on_packet(&bot, packet);
         modules::shopscanner::on_packet(packet);
         modules::chat::on_packet(packet);
         return Ok(());

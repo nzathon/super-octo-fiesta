@@ -5,16 +5,19 @@
 // - Client::hit_result(): cek apakah crosshair mengenai blok, entitas, atau kosong (miss).
 // - Client::start_use_item(): klik kanan sekali.
 // Dilengkapi reset paket StartConfiguration/Login/Respawn, diagnosa raycast world, dan fallback gali blok solid.
+use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use azalea::core::game_type::GameMode;
-use azalea::core::position::BlockPos;
+use azalea::core::position::{BlockPos, ChunkPos};
 use azalea::entity::dimensions::EntityDimensions;
 use azalea::entity::Attributes;
+use azalea::local_player::WorldHolder;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::ClientboundGamePacket;
+use azalea::world::Chunk;
 use serde_json::json;
 
 use super::{Def, Setting};
@@ -29,6 +32,35 @@ static LAST_DIAG: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_NUDGE: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_PAUSE: Mutex<Option<&'static str>> = Mutex::new(None);
 static LAST_MINING_POS: Mutex<Option<BlockPos>> = Mutex::new(None);
+
+#[derive(Default)]
+struct ChunkDiag {
+    cfg: u32,
+    login: u32,
+    respawn: u32,
+    pkt: u32,
+    batch: u32,
+    forget: u32,
+    blk_upd: u32,
+    srv_radius: Option<u32>,
+    srv_center: Option<(i32, i32)>,
+    dim_info: String,
+    last_chunk: Option<(i32, i32, usize)>,
+    last_parse: String,
+    parse_err: bool,
+    near_parsed: bool,
+    parse_samples: u32,
+    last_bu: Option<(i32, i32, i32)>,
+    last_dim_history: Vec<String>,
+}
+
+static CHUNK_DIAG: Mutex<Option<ChunkDiag>> = Mutex::new(None);
+
+fn with_diag<R>(f: impl FnOnce(&mut ChunkDiag) -> R) -> R {
+    let mut g = CHUNK_DIAG.lock().unwrap();
+    let d = g.get_or_insert_with(ChunkDiag::default);
+    f(d)
+}
 
 pub fn def() -> Def {
     Def {
@@ -55,15 +87,220 @@ fn reset_state() {
     *LAST_MINING_POS.lock().unwrap() = None;
 }
 
-pub fn on_packet(packet: &ClientboundGamePacket) {
-    if matches!(
-        packet,
-        ClientboundGamePacket::StartConfiguration(_)
-            | ClientboundGamePacket::Login(_)
-            | ClientboundGamePacket::Respawn(_)
-    ) {
-        reset_state();
+fn resolve_dim_info(bot: &Client, p: &azalea::protocol::packets::common::CommonPlayerSpawnInfo) -> String {
+    let dim = p.dimension.to_string();
+    let short_dim = dim.strip_prefix("minecraft:").unwrap_or(&dim);
+    let extra = bot
+        .world()
+        .ok()
+        .map(|w| {
+            let wr = w.read();
+            match p.dimension_type(&wr.registries) {
+                Some((_, d)) => format!("{}/{}", d.height, d.min_y),
+                None => "unresolved".into(),
+            }
+        })
+        .unwrap_or_else(|| "noworld".into());
+    format!("{short_dim}({extra})")
+}
+
+pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
+    match packet {
+        ClientboundGamePacket::StartConfiguration(_) => {
+            reset_state();
+            with_diag(|d| {
+                d.cfg += 1;
+                d.last_parse.clear();
+                d.parse_err = false;
+                d.near_parsed = false;
+                d.parse_samples = 0;
+            });
+        }
+        ClientboundGamePacket::Login(p) => {
+            reset_state();
+            let info = resolve_dim_info(bot, &p.common);
+            with_diag(|d| {
+                d.login += 1;
+                d.srv_radius = Some(p.chunk_radius);
+                d.dim_info = info.clone();
+                if d.last_dim_history.len() < 4 {
+                    d.last_dim_history.push(format!("L:{info}"));
+                }
+                d.last_parse.clear();
+                d.parse_err = false;
+                d.near_parsed = false;
+                d.parse_samples = 0;
+            });
+        }
+        ClientboundGamePacket::Respawn(p) => {
+            reset_state();
+            let info = resolve_dim_info(bot, &p.common);
+            with_diag(|d| {
+                d.respawn += 1;
+                d.dim_info = info.clone();
+                if d.last_dim_history.len() < 4 {
+                    d.last_dim_history.push(format!("R:{info}"));
+                }
+                d.last_parse.clear();
+                d.parse_err = false;
+                d.near_parsed = false;
+                d.parse_samples = 0;
+            });
+        }
+        ClientboundGamePacket::SetChunkCacheCenter(p) => {
+            with_diag(|d| {
+                d.srv_center = Some((p.x, p.z));
+            });
+        }
+        ClientboundGamePacket::SetChunkCacheRadius(p) => {
+            with_diag(|d| {
+                d.srv_radius = Some(p.radius);
+            });
+        }
+        ClientboundGamePacket::ChunkBatchFinished(_) => {
+            with_diag(|d| {
+                d.batch += 1;
+            });
+        }
+        ClientboundGamePacket::ForgetLevelChunk(_) => {
+            with_diag(|d| {
+                d.forget += 1;
+            });
+        }
+        ClientboundGamePacket::BlockUpdate(p) => {
+            with_diag(|d| {
+                d.blk_upd += 1;
+                d.last_bu = Some((p.pos.x, p.pos.y, p.pos.z));
+            });
+        }
+        ClientboundGamePacket::LevelChunkWithLight(p) => {
+            let data_len = p.chunk_data.data.len();
+            let pos_chunk = bot
+                .position()
+                .ok()
+                .map(|pos| ((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4));
+            let is_near = pos_chunk
+                .map(|(px, pz)| (p.x - px).abs() <= 2 && (p.z - pz).abs() <= 2)
+                .unwrap_or(false);
+            let should_parse = with_diag(|d| {
+                d.pkt += 1;
+                d.last_chunk = Some((p.x, p.z, data_len));
+                !d.parse_err && (d.parse_samples == 0 || (is_near && !d.near_parsed))
+            });
+            if should_parse {
+                let wh_dims = bot.world().ok().map(|w| {
+                    let wr = w.read();
+                    (wr.chunks.height(), wr.chunks.min_y())
+                });
+                let parse_res = match wh_dims {
+                    Some((h, min_y)) => {
+                        let mut cur = Cursor::new(&p.chunk_data.data[..]);
+                        match Chunk::read_with_dimension_height(&mut cur, h, min_y, &p.chunk_data.heightmaps) {
+                            Ok(ch) => {
+                                let rem = data_len.saturating_sub(cur.position() as usize);
+                                (
+                                    false,
+                                    format!(
+                                        "ok({},{},h={h},m={min_y},s={},hm={},rem={rem})",
+                                        p.x,
+                                        p.z,
+                                        ch.sections.len(),
+                                        p.chunk_data.heightmaps.len()
+                                    ),
+                                )
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:?}");
+                                let short: String = msg.chars().take(120).collect();
+                                (
+                                    true,
+                                    format!("ERR({},{},h={h},m={min_y},len={data_len}):{short}", p.x, p.z),
+                                )
+                            }
+                        }
+                    }
+                    None => (false, format!("noworld({},{})", p.x, p.z)),
+                };
+                with_diag(|d| {
+                    d.parse_samples += 1;
+                    if is_near {
+                        d.near_parsed = true;
+                    }
+                    if parse_res.0 || d.last_parse.is_empty() || is_near {
+                        d.last_parse = parse_res.1;
+                        if parse_res.0 {
+                            d.parse_err = true;
+                        }
+                    }
+                });
+            }
+        }
+        _ => {}
     }
+}
+
+fn chunk_summary(bot: &Client) -> String {
+    let here_cp = bot
+        .position()
+        .ok()
+        .map(|pos| ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4));
+    let world_state = bot
+        .query_self::<&WorldHolder, _>(|wh| {
+            let shared = wh.shared.read();
+            let partial = wh.partial.read();
+            let h = shared.chunks.height();
+            let min_y = shared.chunks.min_y();
+            let shared_n = shared.chunks.chunks().len();
+            let vc = partial.chunks.view_center();
+            let vr = partial.chunks.view_range();
+            let partial_n = partial.chunks.chunks().filter(|c| c.is_some()).count();
+            let here_info = here_cp
+                .map(|cp| {
+                    format!(
+                        "({},{},in={},p={},s={})",
+                        cp.x,
+                        cp.z,
+                        partial.chunks.in_range(&cp),
+                        partial.chunks.has(&cp),
+                        shared.chunks.get(&cp).is_some()
+                    )
+                })
+                .unwrap_or_else(|| "?".into());
+            format!(
+                "w=(h={h},m={min_y}) partial=({},{},vr={vr},n={partial_n}) shared=(n={shared_n}) here={here_info}",
+                vc.x, vc.z
+            )
+        })
+        .unwrap_or_else(|_| "wh=?".into());
+    with_diag(|d| {
+        let srv_r = d.srv_radius.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+        let srv_c = d
+            .srv_center
+            .map(|(x, z)| format!("{x},{z}"))
+            .unwrap_or_else(|| "?".into());
+        let last_c = d
+            .last_chunk
+            .map(|(x, z, l)| format!("{x},{z},len={l}"))
+            .unwrap_or_else(|| "none".into());
+        let last_bu = d
+            .last_bu
+            .map(|(x, y, z)| format!("{x},{y},{z}"))
+            .unwrap_or_else(|| "none".into());
+        let parse = if d.last_parse.is_empty() {
+            "none".into()
+        } else {
+            d.last_parse.clone()
+        };
+        let hist = if d.last_dim_history.is_empty() {
+            d.dim_info.clone()
+        } else {
+            d.last_dim_history.join(",")
+        };
+        format!(
+            "chunk: dim=[{hist}] {world_state} | ev(cfg={},log={},rsp={},pkt={},bat={},fgt={},bu={}) | srv(r={srv_r},c={srv_c}) bu_last={last_bu} last=({last_c}) parse={parse}",
+            d.cfg, d.login, d.respawn, d.pkt, d.batch, d.forget, d.blk_upd
+        )
+    })
 }
 
 fn dir_values(bot: &Client) -> Option<(f32, f32)> {
@@ -118,6 +355,7 @@ fn target_label(t: &TargetInfo) -> String {
 struct RayProbe {
     summary: String,
     first_solid: Option<(BlockPos, String)>,
+    all_unloaded: bool,
 }
 
 fn short_block_name(state: azalea::block::BlockState) -> String {
@@ -220,7 +458,11 @@ fn probe_look_ray(bot: &Client) -> Option<RayProbe> {
         pos.z,
         samples.join(",")
     );
-    Some(RayProbe { summary, first_solid })
+    let all_unloaded = !samples.is_empty()
+        && samples.iter().all(|s| s.ends_with("=unloaded"))
+        && feet_nm == "unloaded"
+        && head_nm == "unloaded";
+    Some(RayProbe { summary, first_solid, all_unloaded })
 }
 
 fn diag_due(slot: &Mutex<Option<Instant>>, interval_ms: u64) -> bool {
@@ -288,13 +530,18 @@ pub async fn on_event(bot: &Client, event: &Event) {
             let dir = dir_label(bot);
             *LAST_DIAG.lock().unwrap() = Some(Instant::now());
             if matches!(target, TargetInfo::Miss) {
-                let extra = probe_look_ray(bot)
+                let probe = probe_look_ray(bot);
+                let extra = probe
+                    .as_ref()
                     .map(|r| format!(" | {}", r.summary))
                     .unwrap_or_default();
                 crate::log(format!(
                     "klik kiri: aktif | mode={} | arah={dir} | target=miss{extra}",
                     mode_label(mode)
                 ));
+                if probe.as_ref().map(|r| r.all_unloaded).unwrap_or(true) {
+                    crate::log(chunk_summary(bot));
+                }
             } else {
                 crate::log(format!(
                     "klik kiri: aktif | mode={} | arah={dir} | target={}",
@@ -367,6 +614,9 @@ pub async fn on_event(bot: &Client, event: &Event) {
                                     "klik kiri: miss arah={dir} | {}",
                                     probe.summary
                                 ));
+                                if probe.all_unloaded {
+                                    crate::log(chunk_summary(bot));
+                                }
                             }
                         } else if idle >= 20 && diag_due(&LAST_DIAG, 6000) {
                             let dir = dir_label(bot);
