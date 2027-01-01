@@ -5,7 +5,6 @@
 // - Client::hit_result(): cek apakah crosshair mengenai blok, entitas, atau kosong (miss).
 // - Client::start_use_item(): klik kanan sekali.
 // Dilengkapi reset paket StartConfiguration/Login/Respawn, diagnosa raycast world, dan fallback gali blok solid.
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -14,13 +13,11 @@ use std::time::{Duration, Instant};
 use azalea::core::game_type::GameMode;
 use azalea::core::position::{BlockPos, ChunkPos};
 use azalea::entity::dimensions::EntityDimensions;
-use azalea::entity::{Attributes, EntityDataValue};
+use azalea::entity::Attributes;
 use azalea::local_player::WorldHolder;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::world::Chunk;
-use azalea_inventory::components::{CustomModelData, ItemModel};
-use azalea_inventory::ItemStack;
 use serde_json::json;
 
 use super::{Def, Setting};
@@ -58,136 +55,6 @@ struct ChunkDiag {
 }
 
 static CHUNK_DIAG: Mutex<Option<ChunkDiag>> = Mutex::new(None);
-
-struct TrackedEntity {
-    kind: String,
-    pos: (f64, f64, f64),
-    item_desc: Option<String>,
-    equip_desc: Option<String>,
-}
-
-static ENTITIES: Mutex<Option<HashMap<i32, TrackedEntity>>> = Mutex::new(None);
-
-fn with_entities<R>(f: impl FnOnce(&mut HashMap<i32, TrackedEntity>) -> R) -> R {
-    let mut g = ENTITIES.lock().unwrap();
-    let m = g.get_or_insert_with(HashMap::new);
-    f(m)
-}
-
-fn snake_kind(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 4);
-    for (i, c) in raw.chars().enumerate() {
-        if c.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn summarize_item(stack: &ItemStack) -> Option<String> {
-    let ItemStack::Present(d) = stack else {
-        return None;
-    };
-    let kind_raw = stack.kind().to_string();
-    let kind = kind_raw.strip_prefix("minecraft:").unwrap_or(&kind_raw);
-    let mut tags: Vec<String> = Vec::new();
-    if let Some(m) = d.get_component::<ItemModel>() {
-        let s = m.resource_location.to_string();
-        tags.push(format!("model={s}"));
-    }
-    if let Some(cmd) = d.get_component::<CustomModelData>() {
-        if !cmd.floats.is_empty() {
-            let fs: Vec<String> = cmd.floats.iter().take(3).map(|v| {
-                if (v.fract()).abs() < 1e-4 {
-                    format!("{}", *v as i64)
-                } else {
-                    format!("{v:.2}")
-                }
-            }).collect();
-            tags.push(format!("cmd=[{}]", fs.join(",")));
-        }
-        if !cmd.strings.is_empty() {
-            let ss: Vec<String> = cmd.strings.iter().take(2).cloned().collect();
-            tags.push(format!("str=[{}]", ss.join(",")));
-        }
-    }
-    if tags.is_empty() {
-        Some(kind.to_string())
-    } else {
-        Some(format!("{kind}({})", tags.join(",")))
-    }
-}
-
-pub fn dump_entities(bot: &Client, radius: f64) {
-    let pos = match bot.position() {
-        Ok(p) => (p.x, p.y, p.z),
-        Err(_) => {
-            crate::log("ent: posisi bot belum siap");
-            return;
-        }
-    };
-    let r2 = radius * radius;
-    let (total, near, kind_counts, item_counts, equip_counts, no_item_disp) = with_entities(|m| {
-        let mut near = 0usize;
-        let mut no_item_disp = 0usize;
-        let mut kc: HashMap<String, usize> = HashMap::new();
-        let mut ic: HashMap<String, usize> = HashMap::new();
-        let mut ec: HashMap<String, usize> = HashMap::new();
-        for e in m.values() {
-            let dx = e.pos.0 - pos.0;
-            let dy = e.pos.1 - pos.1;
-            let dz = e.pos.2 - pos.2;
-            if dx * dx + dy * dy + dz * dz <= r2 {
-                near += 1;
-                *kc.entry(e.kind.clone()).or_insert(0) += 1;
-                if let Some(id) = &e.item_desc {
-                    *ic.entry(format!("{}:{id}", e.kind)).or_insert(0) += 1;
-                } else if matches!(e.kind.as_str(), "item_display" | "item" | "item_frame" | "glow_item_frame") {
-                    no_item_disp += 1;
-                }
-                if let Some(eq) = &e.equip_desc {
-                    *ec.entry(format!("{}:{eq}", e.kind)).or_insert(0) += 1;
-                }
-            }
-        }
-        (m.len(), near, kc, ic, ec, no_item_disp)
-    });
-
-    let top = |map: HashMap<String, usize>, limit: usize| -> String {
-        let mut v: Vec<(String, usize)> = map.into_iter().collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v.into_iter()
-            .take(limit)
-            .map(|(k, c)| format!("{k}={c}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    crate::log(format!(
-        "ent: pos=({:.1},{:.1},{:.1}) r={radius:.0}m | dekat={near} / total={total} (no_item={no_item_disp})",
-        pos.0, pos.1, pos.2
-    ));
-    if !kind_counts.is_empty() {
-        crate::log(format!("ent jenis: {}", top(kind_counts, 10)));
-    }
-    if !item_counts.is_empty() {
-        crate::log(format!("ent item: {}", top(item_counts, 8)));
-    }
-    if !equip_counts.is_empty() {
-        crate::log(format!("ent equip: {}", top(equip_counts, 8)));
-    }
-}
-
-fn with_diag<R>(f: impl FnOnce(&mut ChunkDiag) -> R) -> R {
-    let mut g = CHUNK_DIAG.lock().unwrap();
-    let d = g.get_or_insert_with(ChunkDiag::default);
-    f(d)
-}
 
 pub fn def() -> Def {
     Def {
@@ -239,7 +106,6 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
     match packet {
         ClientboundGamePacket::StartConfiguration(_) => {
             reset_state();
-            with_entities(|m| m.clear());
             with_diag(|d| {
                 d.cfg += 1;
                 d.last_parse.clear();
@@ -250,7 +116,6 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
         }
         ClientboundGamePacket::Login(p) => {
             reset_state();
-            with_entities(|m| m.clear());
             let info = resolve_dim_info(bot, &p.common);
             with_diag(|d| {
                 d.login += 1;
@@ -267,7 +132,6 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
         }
         ClientboundGamePacket::Respawn(p) => {
             reset_state();
-            with_entities(|m| m.clear());
             let info = resolve_dim_info(bot, &p.common);
             with_diag(|d| {
                 d.respawn += 1;
@@ -365,66 +229,6 @@ pub fn on_packet(bot: &Client, packet: &ClientboundGamePacket) {
                         if parse_res.0 {
                             d.parse_err = true;
                         }
-                    }
-                });
-            }
-        }
-        ClientboundGamePacket::AddEntity(p) => {
-            let kind = snake_kind(&format!("{:?}", p.entity_type));
-            with_entities(|m| {
-                if m.len() < 4096 || m.contains_key(&p.id.0) {
-                    m.insert(
-                        p.id.0,
-                        TrackedEntity {
-                            kind,
-                            pos: (p.position.x, p.position.y, p.position.z),
-                            item_desc: None,
-                            equip_desc: None,
-                        },
-                    );
-                }
-            });
-        }
-        ClientboundGamePacket::RemoveEntities(p) => {
-            with_entities(|m| {
-                for eid in &p.entity_ids {
-                    m.remove(&eid.0);
-                }
-            });
-        }
-        ClientboundGamePacket::SetEntityData(p) => {
-            let mut found: Option<String> = None;
-            for item in &p.packed_items.0 {
-                if let EntityDataValue::ItemStack(st) = &item.value {
-                    if let Some(desc) = summarize_item(st) {
-                        found = Some(desc);
-                        break;
-                    }
-                }
-            }
-            if let Some(desc) = found {
-                with_entities(|m| {
-                    if let Some(e) = m.get_mut(&p.id.0) {
-                        e.item_desc = Some(desc);
-                    }
-                });
-            }
-        }
-        ClientboundGamePacket::SetEquipment(p) => {
-            let mut parts: Vec<String> = Vec::new();
-            for (slot, st) in &p.slots.slots {
-                if let Some(desc) = summarize_item(st) {
-                    parts.push(format!("{slot:?}:{desc}"));
-                    if parts.len() >= 2 {
-                        break;
-                    }
-                }
-            }
-            if !parts.is_empty() {
-                let eq = parts.join("+");
-                with_entities(|m| {
-                    if let Some(e) = m.get_mut(&p.entity_id.0) {
-                        e.equip_desc = Some(eq);
                     }
                 });
             }

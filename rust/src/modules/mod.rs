@@ -13,6 +13,7 @@ pub mod autofish;
 pub mod autofishsneak;
 pub mod autorespawn;
 pub mod chat;
+pub mod entities;
 pub mod monitor;
 pub mod playerlist;
 pub mod relogin;
@@ -55,6 +56,7 @@ pub fn all() -> Vec<Def> {
         monitor::def(),
         relogin::def(),
         shopscanner::def(),
+        entities::def(),
     ]
 }
 
@@ -62,13 +64,22 @@ pub fn all() -> Vec<Def> {
 /// Modul Rust baru yang punya halaman HTML sendiri cukup didaftarkan di sini agar muncul
 /// di layar Sesi tanpa perlu build ulang APK.
 pub fn web_tabs() -> Vec<WebTab> {
-    vec![WebTab {
-        id: "shopscanner",
-        title: "Shop",
-        html: "shopscanner.html",
-        channel: "shopscanner",
-        module: "shopscanner",
-    }]
+    vec![
+        WebTab {
+            id: "shopscanner",
+            title: "Shop",
+            html: "shopscanner.html",
+            channel: "shopscanner",
+            module: "shopscanner",
+        },
+        WebTab {
+            id: "entities",
+            title: "Entity",
+            html: "entities.html",
+            channel: "entities",
+            module: "entities",
+        },
+    ]
 }
 
 /// Nilai awal setelan, dibuat sekali (dulu dibangun ulang tiap event sehingga tiap paket jadi mahal).
@@ -179,6 +190,11 @@ pub async fn dispatch_web(bot: &Client, channel: &str, action: &str, payload: &V
         "shopscanner" => {
             if settings::enabled("shopscanner") {
                 shopscanner::dispatch_web(bot, action, payload).await;
+            }
+        }
+        "entities" => {
+            if settings::enabled("entities") {
+                entities::dispatch_web(bot, action, payload).await;
             }
         }
         _ => {}

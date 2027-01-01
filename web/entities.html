@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Entity Inspector</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;padding:10px;background:#0f141a;color:#e6edf5;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;line-height:1.4}
+.box{background:#151c24;border:1px solid #263242;border-radius:10px;padding:10px;margin-bottom:9px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.hdr{font-size:14px;font-weight:700;color:#e6edf5}
+.small{font-size:11px;color:#94a3b8}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.controls{display:flex;gap:7px;align-items:center;margin-top:8px}
+.controls input{width:76px;flex:none;background:#0b0f14;color:#e6edf5;border:1px solid #263242;border-radius:8px;padding:8px 9px;font-size:12px;outline:none}
+.controls input:focus{border-color:#34d399}
+button{appearance:none;flex:1;background:#1f4d3f;color:#ecfdf5;border:1px solid #2b6b56;border-radius:8px;padding:8px 10px;font-size:12px;font-weight:600;cursor:pointer}
+button.alt{background:#1e2733;border-color:#2b3748;color:#cbd5e1}
+.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px}
+.stat{background:#0b0f14;border:1px solid #263242;border-radius:8px;padding:7px 8px;text-align:center}
+.stat .v{font-size:15px;font-weight:700;color:#6ee7b7}
+.stat .k{font-size:10px;color:#94a3b8;margin-top:1px}
+.sec-title{font-size:12px;font-weight:700;color:#cbd5e1;margin-bottom:6px}
+.item-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 8px;background:#0b0f14;border:1px solid #1e2733;border-radius:7px;margin-bottom:5px}
+.item-row:last-child{margin-bottom:0}
+.item-main{min-width:0;word-break:break-word}
+.tag{display:inline-block;background:#1e2733;border:1px solid #2b3748;border-radius:5px;padding:1px 6px;font-size:10px;color:#93c5fd;margin-right:5px}
+.cnt{flex:none;font-size:12px;font-weight:700;color:#6ee7b7;font-family:ui-monospace,monospace}
+.empty{color:#64748b;font-size:11px;padding:4px 2px}
+.toast{font-size:11px;color:#6ee7b7;margin-top:6px;min-height:15px}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="row">
+    <div class="hdr">Entity Inspector</div>
+    <div class="small mono" id="posLbl">pos: —</div>
+  </div>
+  <div class="small" style="margin-top:2px">Cek entity di sekitar bot secara lokal (tidak mengirim command ke server).</div>
+  <div class="controls">
+    <input id="radiusIn" type="number" min="2" max="128" value="20" aria-label="Radius blok">
+    <button id="btnScan" type="button">Pindai</button>
+    <button id="btnCopy" type="button" class="alt">Salin</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="v" id="stNear">0</div><div class="k">Dalam radius</div></div>
+    <div class="stat"><div class="v" id="stTotal">0</div><div class="k">Total terlacak</div></div>
+    <div class="stat"><div class="v" id="stNoItem">0</div><div class="k">Tanpa item</div></div>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<div class="box">
+  <div class="sec-title">Jenis Entity</div>
+  <div id="listKinds"><div class="empty">Belum dipindai. Tekan Pindai.</div></div>
+</div>
+
+<div class="box">
+  <div class="sec-title">Item / Display Metadata</div>
+  <div id="listItems"><div class="empty">Belum ada data item/display.</div></div>
+</div>
+
+<div class="box">
+  <div class="sec-title">Equipment (Armor Stand / Mob)</div>
+  <div id="listEquips"><div class="empty">Belum ada data equipment.</div></div>
+</div>
+
+<script>
+(function(){
+  var lastReport = "";
+  function $(id){ return document.getElementById(id); }
+  function emit(action, payload){
+    if (window.Android && Android.emit) {
+      Android.emit(String(action), JSON.stringify(payload || {}));
+    }
+  }
+  function getRadius(){
+    var v = parseFloat($('radiusIn').value);
+    if (!isFinite(v)) v = 20;
+    return Math.max(2, Math.min(128, v));
+  }
+  function clearAndEmpty(el, msg){
+    while (el.firstChild) el.removeChild(el.firstChild);
+    var d = document.createElement('div');
+    d.className = 'empty';
+    d.textContent = msg;
+    el.appendChild(d);
+  }
+  function renderRows(el, list, emptyMsg, makeMain){
+    if (!Array.isArray(list) || list.length === 0) {
+      clearAndEmpty(el, emptyMsg);
+      return;
+    }
+    while (el.firstChild) el.removeChild(el.firstChild);
+    list.forEach(function(item){
+      var row = document.createElement('div');
+      row.className = 'item-row';
+      var main = document.createElement('div');
+      main.className = 'item-main mono';
+      makeMain(main, item);
+      var cnt = document.createElement('div');
+      cnt.className = 'cnt';
+      cnt.textContent = String(item.count || 0);
+      row.appendChild(main);
+      row.appendChild(cnt);
+      el.appendChild(row);
+    });
+  }
+  function showToast(txt){
+    $('toast').textContent = txt;
+    if (txt) {
+      setTimeout(function(){
+        if ($('toast').textContent === txt) $('toast').textContent = '';
+      }, 2500);
+    }
+  }
+  function renderSnapshot(v){
+    if (!v) return;
+    if (v.pos && isFinite(v.pos.x)) {
+      $('posLbl').textContent = 'pos: ' + v.pos.x.toFixed(1) + ', ' + v.pos.y.toFixed(1) + ', ' + v.pos.z.toFixed(1);
+    } else {
+      $('posLbl').textContent = 'pos: belum siap';
+    }
+    $('stNear').textContent = String(v.near || 0);
+    $('stTotal').textContent = String(v.total || 0);
+    $('stNoItem').textContent = String(v.no_item || 0);
+    lastReport = v.report || '';
+
+    renderRows($('listKinds'), v.kinds, 'Tidak ada entity dalam radius ini.', function(main, it){
+      main.textContent = it.name || '?';
+    });
+    renderRows($('listItems'), v.items, 'Tidak ada metadata item (item_display/item/frame).', function(main, it){
+      var tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = it.entity || '?';
+      main.appendChild(tag);
+      main.appendChild(document.createTextNode(it.item || '?'));
+    });
+    renderRows($('listEquips'), v.equips, 'Tidak ada data equipment.', function(main, it){
+      var tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = it.entity || '?';
+      main.appendChild(tag);
+      main.appendChild(document.createTextNode(it.equip || '?'));
+    });
+  }
+
+  window.__tabMsg = function(msg){
+    if (!msg) return;
+    if (msg.t === 'web' && msg.ch === 'entities' && msg.v && msg.v.type === 'snapshot') {
+      renderSnapshot(msg.v);
+    }
+  };
+
+  $('btnScan').onclick = function(){
+    emit('scan', { radius: getRadius() });
+    showToast('Memindai radius ' + getRadius() + 'm...');
+  };
+  $('btnCopy').onclick = function(){
+    if (!lastReport) {
+      showToast('Belum ada data untuk disalin.');
+      return;
+    }
+    if (window.Android && Android.copy) {
+      Android.copy(lastReport);
+      showToast('Laporan disalin ke clipboard.');
+    }
+  };
+
+  emit('refresh', { radius: getRadius() });
+})();
+</script>
+</body>
+</html>
