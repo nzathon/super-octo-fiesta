@@ -177,6 +177,17 @@ async fn run() {
                     let text = v["v"].as_str().unwrap_or("").to_string();
                     let b = BOT.lock().unwrap().clone();
                     if let (Some(b), false) = (b, text.is_empty()) {
+                        let tr = text.trim();
+                        if tr == ".ent" || tr.starts_with(".ent ") {
+                            let r = tr
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|s| s.parse::<f64>().ok())
+                                .unwrap_or(20.0)
+                                .clamp(2.0, 128.0);
+                            modules::autoclick::dump_entities(&b, r);
+                            continue;
+                        }
                         if settings::enabled("relogin") {
                             modules::relogin::on_outgoing(&text);
                         }
