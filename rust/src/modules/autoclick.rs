@@ -56,6 +56,12 @@ struct ChunkDiag {
 
 static CHUNK_DIAG: Mutex<Option<ChunkDiag>> = Mutex::new(None);
 
+fn with_diag<R>(f: impl FnOnce(&mut ChunkDiag) -> R) -> R {
+    let mut g = CHUNK_DIAG.lock().unwrap();
+    let d = g.get_or_insert_with(ChunkDiag::default);
+    f(d)
+}
+
 pub fn def() -> Def {
     Def {
         id: ID,
