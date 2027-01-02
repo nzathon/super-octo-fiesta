@@ -9,8 +9,9 @@
 // Teks lain di stdout/stderr (log azalea, panic) diteruskan aplikasi apa adanya ke Log.
 // Tidak ada port jaringan. Kalau stdin ditutup (aplikasi mati), program ikut berhenti.
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use azalea::prelude::*;
 use azalea::JoinOpts;
 
@@ -22,6 +23,56 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 static BOT: Mutex<Option<Client>> = Mutex::new(None);
+static START_INSTANT: OnceLock<Instant> = OnceLock::new();
+static LAST_RX_MS: AtomicU64 = AtomicU64::new(0);
+static ONLINE: AtomicBool = AtomicBool::new(false);
+static DISCONNECTED: AtomicBool = AtomicBool::new(false);
+
+const CONNECT_TIMEOUT_MS: u64 = 35_000;
+const READ_TIMEOUT_MS: u64 = 30_000;
+
+fn now_ms() -> u64 {
+    START_INSTANT.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn touch_rx() {
+    LAST_RX_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+fn spawn_watchdog() {
+    touch_rx();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if DISCONNECTED.load(Ordering::SeqCst) {
+                break;
+            }
+            let elapsed = now_ms().saturating_sub(LAST_RX_MS.load(Ordering::Relaxed));
+            let is_online = ONLINE.load(Ordering::SeqCst);
+            let limit = if is_online { READ_TIMEOUT_MS } else { CONNECT_TIMEOUT_MS };
+            if elapsed >= limit {
+                if DISCONNECTED.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+                if is_online {
+                    log(format!(
+                        "timeout: tidak ada paket dari server selama {} detik, memutus agar reconnect...",
+                        elapsed / 1000
+                    ));
+                } else {
+                    log(format!(
+                        "timeout: koneksi menggantung selama {} detik, memutus agar reconnect...",
+                        elapsed / 1000
+                    ));
+                }
+                status("offline");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::process::exit(1);
+            }
+        }
+    });
+}
 
 pub fn out(v: Value) {
     println!("{v}");
@@ -88,6 +139,17 @@ fn sync_cursor_from_packet(bot: &Client, packet: &azalea::protocol::packets::gam
 }
 
 async fn handle(bot: Client, event: Event, _state: State) -> anyhow::Result<()> {
+    // Catat waktu trafik masuk dari server untuk watchdog timeout (jangan pakai Event::Tick lokal).
+    if matches!(
+        event,
+        Event::KeepAlive(_)
+            | Event::ReceiveChunk(_)
+            | Event::Packet(_)
+            | Event::Chat(_)
+            | Event::Login
+    ) {
+        touch_rx();
+    }
     // Keep-alive dan chunk tidak dipakai modul mana pun. Dilewati lebih awal supaya antrean
     // event azalea tidak menumpuk.
     if matches!(event, Event::KeepAlive(_) | Event::ReceiveChunk(_)) {
@@ -114,11 +176,14 @@ async fn handle(bot: Client, event: Event, _state: State) -> anyhow::Result<()> 
     }
     match &event {
         Event::Login => {
+            ONLINE.store(true, Ordering::SeqCst);
             *BOT.lock().unwrap() = Some(bot.clone());
             status("online");
             log("masuk ke server");
         }
         Event::Disconnect(reason) => {
+            DISCONNECTED.store(true, Ordering::SeqCst);
+            ONLINE.store(false, Ordering::SeqCst);
             let r = reason.as_ref().map(|r| clean(&r.to_string())).unwrap_or_else(|| "tanpa alasan".into());
             log(format!("terputus: {r}"));
             status("offline");
@@ -235,6 +300,7 @@ async fn run() {
         opts = opts.custom_socket_addr(SocketAddr::new(ip, rport));
     }
     let account = Account::offline(&user);
+    spawn_watchdog();
     let r = ClientBuilder::new().set_handler(handle).start_with_opts(account, addr, opts).await;
     log(format!("azalea berhenti: {r:?}"));
     status("offline");

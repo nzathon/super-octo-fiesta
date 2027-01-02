@@ -1,7 +1,7 @@
 // Modul Relogin: login otomatis, pindah server lewat item menu (1 atau multi-step),
 // simpan password langsung dari /login manual, reset otomatis saat balik ke lobby,
 // serta pengaturan sambung ulang otomatis (dibaca oleh Kotlin saat proses berhenti).
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use azalea_inventory::ItemStack;
@@ -22,7 +22,11 @@ static TRANSFER_STARTED: AtomicBool = AtomicBool::new(false);
 static TRANSFERRING: AtomicBool = AtomicBool::new(false);
 static AFTER_LOGIN_DONE: AtomicBool = AtomicBool::new(false);
 static STORAGE_READY: AtomicBool = AtomicBool::new(false);
+static LOGIN_FAILED: AtomicBool = AtomicBool::new(false);
+static LOGIN_GEN: AtomicU64 = AtomicU64::new(0);
 static LOGIN_NOTIFY: OnceLock<Notify> = OnceLock::new();
+
+const LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(45);
 
 struct TransferGuard;
 impl Drop for TransferGuard {
@@ -195,8 +199,11 @@ fn menu_slots(bot: &Client) -> Option<Vec<ItemStack>> {
     super::monitor::handle_of(bot)?.slots()
 }
 
-async fn transfer(bot: Client) {
+async fn transfer(bot: Client, my_gen: u64) {
     if !settings::get_bool(ID, "auto_transfer") {
+        return;
+    }
+    if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
         return;
     }
     let Some(cfg) = pindah() else { return };
@@ -211,6 +218,9 @@ async fn transfer(bot: Client) {
     tokio::time::sleep(Duration::from_millis((delay * 1000.0) as u64)).await;
 
     for attempt in 1..=3 {
+        if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
         if super::autoeat::is_busy() {
             super::autoeat::cancel_active(&bot);
             tokio::time::sleep(Duration::from_millis(220)).await;
@@ -277,6 +287,9 @@ async fn transfer(bot: Client) {
             h.close();
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+        return;
     }
     TRANSFER_STARTED.store(false, Ordering::SeqCst);
     crate::log("pindah server gagal setelah 3 percobaan (cek nomor slot di Storage)");
@@ -366,9 +379,12 @@ pub fn on_outgoing(text: &str) {
     }
 }
 
-async fn after_login(bot: Client) {
+async fn after_login(bot: Client, my_gen: u64) {
     let delay = settings::get_f64(ID, "login_delay").clamp(0.0, 60.0);
     tokio::time::sleep(Duration::from_millis((delay * 1000.0) as u64)).await;
+    if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
     let mut must_wait_login = false;
     if settings::get_bool(ID, "auto_login") {
         if password().is_none() {
@@ -382,6 +398,18 @@ async fn after_login(bot: Client) {
         let mut logged_wait_note = false;
         let t0 = Instant::now();
         while !LOGGED_IN.load(Ordering::SeqCst) {
+            if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            if LOGIN_FAILED.load(Ordering::SeqCst) {
+                AFTER_LOGIN_DONE.store(true, Ordering::SeqCst);
+                return;
+            }
+            if t0.elapsed() >= LOGIN_WAIT_TIMEOUT {
+                crate::log("timeout menunggu konfirmasi login (45 detik); cek ok_words di Storage atau login manual");
+                AFTER_LOGIN_DONE.store(true, Ordering::SeqCst);
+                return;
+            }
             if !logged_wait_note && t0.elapsed() >= Duration::from_secs(10) {
                 crate::log("menunggu konfirmasi login dari server sebelum pindah server...");
                 logged_wait_note = true;
@@ -389,23 +417,28 @@ async fn after_login(bot: Client) {
             let _ = tokio::time::timeout(Duration::from_secs(2), notify().notified()).await;
         }
     }
+    if LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
     AFTER_LOGIN_DONE.store(true, Ordering::SeqCst);
-    transfer(bot).await;
+    transfer(bot, my_gen).await;
 }
 
 pub async fn on_event(bot: &Client, event: &Event) {
     match event {
         Event::Login => {
+            let my_gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
             LOGIN_SENT.store(false, Ordering::SeqCst);
             REGISTER_SENT.store(false, Ordering::SeqCst);
             LOGGED_IN.store(false, Ordering::SeqCst);
+            LOGIN_FAILED.store(false, Ordering::SeqCst);
             LOGIN_PROMPTED.store(false, Ordering::SeqCst);
             TRANSFER_STARTED.store(false, Ordering::SeqCst);
             TRANSFERRING.store(false, Ordering::SeqCst);
             AFTER_LOGIN_DONE.store(false, Ordering::SeqCst);
             ensure_entry();
             let b = bot.clone();
-            tokio::spawn(after_login(b));
+            tokio::spawn(after_login(b, my_gen));
         }
         Event::Tick => {
             if !STORAGE_READY.load(Ordering::SeqCst) {
@@ -429,6 +462,8 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 && !LOGGED_IN.load(Ordering::SeqCst)
                 && (has_any(&t, FAIL) || has_custom_word(&t, "fail_words"))
             {
+                LOGIN_FAILED.store(true, Ordering::SeqCst);
+                notify().notify_waiters();
                 crate::log("server menolak login dari password tersimpan; periksa password di Storage atau login manual lagi");
             }
             if has_any(&t, ALREADY) || has_any(&t, OK) || has_custom_word(&t, "ok_words") {
@@ -436,7 +471,8 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 notify().notify_waiters();
                 if AFTER_LOGIN_DONE.load(Ordering::SeqCst) && !TRANSFER_STARTED.load(Ordering::SeqCst) {
                     let b = bot.clone();
-                    tokio::spawn(transfer(b));
+                    let g = LOGIN_GEN.load(Ordering::SeqCst);
+                    tokio::spawn(transfer(b, g));
                 }
             } else if has_any(&t, LOGIN) || has_custom_word(&t, "login_words") {
                 LOGIN_PROMPTED.store(true, Ordering::SeqCst);
@@ -450,9 +486,10 @@ pub async fn on_event(bot: &Client, event: &Event) {
                 crate::log("terdeteksi kembali ke lobby, menjadwalkan pindah server ulang...");
                 TRANSFER_STARTED.store(false, Ordering::SeqCst);
                 let b = bot.clone();
+                let g = LOGIN_GEN.load(Ordering::SeqCst);
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(2)).await;
-                    transfer(b).await;
+                    transfer(b, g).await;
                 });
             }
         }
